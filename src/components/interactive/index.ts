@@ -228,3 +228,4 @@ export { SchoolChoiceTradeoff } from "./SchoolChoiceTradeoff";
 export { OntologyInterpretationMap, SemanticViewWalkthrough } from "./OntologyLabs";
 export { JudgeGateSimulator } from "./JudgeGateSimulator";
 export { CapabilityLeverMap } from "./CapabilityLeverMap";
+export { SortKeyStrategyLab, GridPaginationVisualizer } from "./GridReorderLabs";

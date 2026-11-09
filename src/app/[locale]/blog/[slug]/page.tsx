@@ -200,6 +200,8 @@ import {
   SemanticViewWalkthrough,
   JudgeGateSimulator,
   CapabilityLeverMap,
+  SortKeyStrategyLab,
+  GridPaginationVisualizer,
 } from "@/components/interactive";
 
 const rehypePrettyCodeOptions = {
@@ -412,6 +414,8 @@ function getMdxComponents(locale: string) {
     SemanticViewWalkthrough: () => <SemanticViewWalkthrough locale={locale} />,
     JudgeGateSimulator: () => <JudgeGateSimulator locale={locale} />,
     CapabilityLeverMap: () => <CapabilityLeverMap locale={locale} />,
+    SortKeyStrategyLab: () => <SortKeyStrategyLab locale={locale} />,
+    GridPaginationVisualizer: () => <GridPaginationVisualizer locale={locale} />,
   };
 }
 
