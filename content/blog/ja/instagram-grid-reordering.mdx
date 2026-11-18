@@ -88,22 +88,7 @@ Facebook（現 Meta）が 2013 年に発表したグラフストア TAO の論�
 
 3 つ目は書き込みの重さです。PostgreSQL では、インデックスが参照する列を更新すると HOT（heap-only tuple）更新が使えず、そのテーブルのすべてのインデックスに新しいエントリーを追加します（[PostgreSQL のドキュメント](https://www.postgresql.org/docs/current/storage-hot.html)）。インデックスの多い投稿テーブルではなく、プロフィールと投稿の関係だけを表す、列の少ないテーブルに置けば、移動 1 回で更新するインデックスはそのテーブルのものだけで済みます。
 
-```mermaid
-erDiagram
-    PROFILE ||--o| GRID_ORDER : "最初の変更で作る"
-    PROFILE ||--o{ GRID_ENTRY : "グリッドに載る投稿"
-    POST ||--o{ GRID_ENTRY : "共同投稿なら複数の行"
-    GRID_ORDER {
-        bigint profile_id PK
-        bigint version "グリッドが変わるたびに 1 増やす"
-    }
-    GRID_ENTRY {
-        bigint profile_id PK
-        bigint post_id PK "時刻順に増える ID"
-        bigint sort_key "NULL なら時系列の位置"
-        bigint moved_version "任意。最後に位置を変えたときの版"
-    }
-```
+<ArchifyDiagram slug="instagram-grid-reordering" name="grid-tables" />
 
 ### 3.2 動かした投稿にだけキーを書く
 
@@ -393,22 +378,7 @@ ID は文字列で送ります。64 ビットの ID は、JavaScript の数値�
 
 同じプロフィールの並びを同時に書き換えるのは、同じ人が使う複数の端末か、1 つのアカウントを運用する複数の人です。3.3 節のとおり、グリッドへの書き込みはどれも版の行（`grid_order`）をロックしてから行います。1 つのプロフィールへの書き込みは、ふつうは人が操作する速さでしか届かないので、直列化しても待ちはほとんど生じず、プロフィールが違えば並行に処理できます。`grid_entry` と `grid_order` はプロフィールと同じシャードに置き、移動のトランザクションを 1 つのシャードで完結させます。共同投稿の行はそれぞれのプロフィールのシャードにあるので、共同投稿を削除したときや相手が抜けたときは、プロフィールごとに別のトランザクションで更新します。トランザクションのないストアでは、版を条件にした書き込み（compare-and-set）で同じように直列化します。
 
-```mermaid
-sequenceDiagram
-    participant App as アプリ
-    participant Api as API サーバー
-    participant Db as データベース
-    participant Cache as キャッシュ
-    App->>Api: POST /v1/me/grid/moves（X を A の直後へ）
-    Api->>Db: BEGIN、版の行をロックして 1 増やす（なければ作る）
-    Api->>Db: A と、A のすぐ後ろの投稿の実効キーを読む
-    Api->>Db: X のキーを書く
-    Api->>Db: COMMIT
-    Api->>Db: 版と並びを 1 つのスナップショットで読む
-    Api->>Cache: 読んだ版の並びを置く
-    Api->>Cache: プロフィールの基本情報のキャッシュを消す
-    Api-->>App: 200 OK（grid_version）
-```
+<ArchifyDiagram slug="instagram-grid-reordering" name="move-sequence" />
 
 直列化しておくと、並行操作の結果は次のように決まります。
 
@@ -541,15 +511,7 @@ TAO は、関連の一覧に書き込みがあったとき、キャッシュを�
 
 公開では、版を進める処理、新しい読み取り経路、並べ替えの書き込みの順に有効にします。版で区別するキャッシュを読み始めるのは、グリッドを変えるすべての書き込み経路が版を進めるようになってからです。版を進めない古いサーバーが残っているうちに読み始めると、新しい投稿が載っていない並びが同じ版のキャッシュから返り続けます。並べ替えの書き込みを読み取りより先に有効にすると、古い読み取り経路を通る閲覧者には時系列順が表示され、所有者が見ている並びと食い違います。
 
-```mermaid
-flowchart TD
-    S0["0. 列とインデックス、<br/>版のテーブルを<br/>全シャードに追加する"] --> S1["1. すべての書き込みで<br/>版を進める<br/>（読み取りには<br/>まだ使わない）"]
-    S1 --> S2["2. 新旧のクエリーを<br/>両方実行して比べる"]
-    S2 --> S3["3. 新しい読み取り経路を<br/>全サーバーへ"]
-    S3 --> S4["4. 社内と一部の利用者で<br/>並べ替えを有効にする"]
-    S4 --> S5["5. 対象を段階的に広げる"]
-    S5 -. "問題が起きたら" .-> K["上書きを読まず、<br/>編集画面も隠す<br/>全員が時系列順に戻り、<br/>データは残る"]
-```
+<ArchifyDiagram slug="instagram-grid-reordering" name="staged-rollout" />
 
 段階 0 はサービスを止めずに進められますが、PostgreSQL では次の 2 点に注意します（[ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html) と [CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html) のドキュメント）。
 

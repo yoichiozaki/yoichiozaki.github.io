@@ -38,13 +38,7 @@ GitHub Copilot SDK は、Copilot CLI の背後にあるエージェントラン�
 
 SDK は自前で LLM を呼び出すわけではない。Copilot CLI ランタイムに JSON-RPC でつなぐクライアントである。
 
-```mermaid
-flowchart LR
-    App[Your application code] --> SDK[Copilot SDK client]
-    SDK -->|JSON-RPC| RT[Copilot CLI runtime]
-    RT --> API[Copilot API or BYOK provider]
-    RT --> Disk[(COPILOT_HOME)]
-```
+<ArchifyDiagram slug="copilot-sdk-stateless-server" name="sdk-runtime" />
 
 そのため、アプリケーションのプロセスの外に、状態を持つプロセスがもう一つある。どこまでステートレスにできるかは、このプロセスの扱いで決まる。
 
@@ -95,38 +89,7 @@ Copilot SDK を使うシステムには、少なくとも次の5種類の状態�
 
 ステートレスかどうかは、システム全体ではなく層ごとに決まる。Copilot SDK を使うシステムは、次の3層に分けると、どの層で状態を扱うかを決めやすくなる。
 
-```mermaid
-flowchart TB
-    Client[Clients]
-
-    subgraph L1[L1 API tier - stateless]
-      A1[API pod 1]
-      A2[API pod 2]
-      A3[API pod N]
-    end
-
-    subgraph L2[L2 Runtime tier - stateful process]
-      R1[Copilot runtime 1]
-      R2[Copilot runtime 2]
-    end
-
-    subgraph L3[L3 Durable tier]
-      FS[(session-state storage)]
-      REG[(session registry DB)]
-    end
-
-    Client --> A1
-    Client --> A2
-    Client --> A3
-    A1 -->|JSON-RPC| R1
-    A2 -->|JSON-RPC| R1
-    A3 -->|JSON-RPC| R2
-    R1 --> FS
-    R2 --> FS
-    A1 --> REG
-    A2 --> REG
-    A3 --> REG
-```
+<ArchifyDiagram slug="copilot-sdk-stateless-server" name="three-tiers" />
 
 - <strong>L1（API ティア）</strong>は12ファクター的な意味で完全にステートレスにできる。リクエストが持つのはセッション ID だけ。
 - <strong>L2（ランタイムティア）</strong>は本質的にステートフルだ。プロセスが生きたセッションを握っている。ここをステートレスにしようとするのは、PostgreSQL をステートレスにしようとするのと同じ種類の誤りである。
@@ -138,18 +101,7 @@ flowchart TB
 
 用途に応じて、ステートレスの度合いを次の4段階から選ぶ。図中の「20秒」という境目は、SDK や CLI のドキュメントにある値ではなく、説明用の目安だ。後述の resume コストの比で計算すると、resume に1〜5秒かかる場合、1ターン20秒なら Level 1は Level 2より同時に処理中のターンが5〜25%多くなる。実際の境目は、自分の環境で測った resume 時間から決める。
 
-```mermaid
-flowchart TD
-    Q1{Multi-turn conversation required}
-    Q1 -->|No| L0[Level 0 - ephemeral session per request]
-    Q1 -->|Yes| Q2{Typical turn latency 20 seconds or more - illustrative cutoff}
-    Q2 -->|Yes| L1[Level 1 - shared storage plus resume per turn]
-    Q2 -->|No| Q3{Can you operate a session registry and drain logic}
-    Q3 -->|Yes| L2[Level 2 - lease routed warm sessions]
-    Q3 -->|No| Q4{Hard tenant isolation required}
-    Q4 -->|Yes| L3[Level 3 - runtime per tenant]
-    Q4 -->|No| L1
-```
+<ArchifyDiagram slug="copilot-sdk-stateless-server" name="level-decision" />
 
 ### Level 0: エフェメラルセッション
 
@@ -234,21 +186,7 @@ $$
 
 resume コストを避けたいなら、セッションを一定時間ランタイム内に生かしておき、API ティアは「そのセッションを持っているランタイムはどれか」をレジストリーに問い合わせて転送する。API ティア自体はステートレスなまま、実質的なアフィニティーを得る。
 
-```mermaid
-sequenceDiagram
-    participant U as Client
-    participant API as Stateless API pod
-    participant REG as Session registry
-    participant RT as Runtime holding session
-
-    U->>API: POST /chat with sessionId
-    API->>REG: acquire lease for sessionId
-    REG-->>API: runtime rt-3, lease token 42
-    API->>RT: reuse live session or resume
-    RT-->>API: assistant message
-    API->>REG: renew or release lease
-    API-->>U: 200 OK
-```
+<ArchifyDiagram slug="copilot-sdk-stateless-server" name="lease-routing" />
 
 このとき、<strong>ロードバランサーのスティッキーセッションには頼らない</strong>。LB のアフィニティーはクライアント接続の振り分けであって、セッションの所有権を表すものではない。Pod が落ちると LB は黙って別の Pod に振り分け、そこで二重ライターが発生する。所有権はレジストリーのリースで表し、API ティアはそれを参照するだけにする。
 
@@ -489,13 +427,7 @@ $C$ の具体的な数値は公開ドキュメントに載っていない。ラ�
 
 実装で最もつまずきやすいのがストリーミングだ。`createSession({ streaming: true })` にすると、ランタイムは `assistant.message_delta` を `deltaContent` 付きで流してくる。これを購読しているのは、そのセッションを握っている SDK クライアントのプロセスだ。ブラウザーに向けた SSE/WebSocket は、別の API Pod で終端しているかもしれない。
 
-```mermaid
-flowchart LR
-    B[Browser SSE connection] --> A2[API pod 2]
-    A2 -. no events .-> X[Nothing to stream]
-    A1[API pod 1] -->|holds session| RT[Runtime]
-    RT -->|assistant.message_delta| A1
-```
+<ArchifyDiagram slug="copilot-sdk-stateless-server" name="streaming-mismatch" />
 
 素朴に組むと、Pod 1がデルタを受け取っているのに、ブラウザーは Pod 2につながっていて何も届かない。
 

@@ -88,22 +88,7 @@ The second is that a move would count as an update to the post. A move does not 
 
 The third is write cost. In PostgreSQL, updating a column that an index references rules out a heap-only tuple (HOT) update, so every index on the table gets a new entry ([PostgreSQL documentation](https://www.postgresql.org/docs/current/storage-hot.html)). Putting the order in a narrow table that represents only the profile–post relationship, instead of the heavily indexed posts table, limits each move to that table's indexes.
 
-```mermaid
-erDiagram
-    PROFILE ||--o| GRID_ORDER : "created on the first change"
-    PROFILE ||--o{ GRID_ENTRY : "posts on the grid"
-    POST ||--o{ GRID_ENTRY : "one row per profile for collabs"
-    GRID_ORDER {
-        bigint profile_id PK
-        bigint version "incremented on every grid change"
-    }
-    GRID_ENTRY {
-        bigint profile_id PK
-        bigint post_id PK "time-ordered ID"
-        bigint sort_key "NULL means chronological position"
-        bigint moved_version "optional; version of the last position change"
-    }
-```
+<ArchifyDiagram slug="instagram-grid-reordering" name="grid-tables" />
 
 ### 3.2 Store keys only for posts that moved
 
@@ -396,22 +381,7 @@ Only the server computes sort keys, and it never returns them to clients. Keepin
 
 The same profile's order is written concurrently by one person's several devices, or by the several people who run an account. As in Section 3.3, every grid write first locks the profile's version row in `grid_order`. Writes to one profile normally arrive only as fast as a person acts, so serializing them causes almost no waiting, and different profiles proceed in parallel. Keep `grid_entry` and `grid_order` on the profile's shard so that a move is a single-shard transaction. A collaborative post has a row on each profile's shard, so deleting it or removing a collaborator updates each grid in its own transaction. A store without transactions can serialize writes the same way with a compare-and-set on the version.
 
-```mermaid
-sequenceDiagram
-    participant App as App
-    participant Api as API server
-    participant Db as Database
-    participant Cache as Cache
-    App->>Api: POST /v1/me/grid/moves (X right after A)
-    Api->>Db: BEGIN, lock the version row and increment it (creating it if needed)
-    Api->>Db: Read effective keys of A and the post right after A
-    Api->>Db: Write X's key
-    Api->>Db: COMMIT
-    Api->>Db: Read the version and order from one snapshot
-    Api->>Cache: Store the order under the version read
-    Api->>Cache: Delete the profile's cached basic data
-    Api-->>App: 200 OK (grid_version)
-```
+<ArchifyDiagram slug="instagram-grid-reordering" name="move-sequence" />
 
 With writes serialized, concurrent operations resolve like this:
 
@@ -544,15 +514,7 @@ Old versions of mobile apps stay in use for a long time. They should still displ
 
 Roll out grid-version bumps first, then reads, then reordering writes. Start reading version-keyed caches only after every write path that changes the grid bumps the version. If old servers that do not bump it are still running, an order missing a new post keeps being served from the same version's cache entry. If reordering writes were enabled before reads, viewers whose requests still went through the old read path would see chronological order, contradicting what the owner sees.
 
-```mermaid
-flowchart TD
-    S0["0. Add columns, index,<br/>and version table<br/>on every shard"] --> S1["1. Bump the version<br/>on every grid write<br/>(reads don't use it yet)"]
-    S1 --> S2["2. Run old and new<br/>queries and compare<br/>the results"]
-    S2 --> S3["3. Ship the new read path<br/>to every server"]
-    S3 --> S4["4. Enable reordering<br/>for employees and<br/>a small group of users"]
-    S4 --> S5["5. Expand gradually"]
-    S5 -. "if something goes wrong" .-> K["Stop reading overrides<br/>and hide the editor<br/>Everyone is back to<br/>chronological order;<br/>data is kept"]
-```
+<ArchifyDiagram slug="instagram-grid-reordering" name="staged-rollout" />
 
 Step 0 needs no downtime, but in PostgreSQL two things need care ([ALTER TABLE](https://www.postgresql.org/docs/current/sql-altertable.html) and [CREATE INDEX](https://www.postgresql.org/docs/current/sql-createindex.html) documentation):
 
