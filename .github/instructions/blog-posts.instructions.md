@@ -38,6 +38,10 @@ To add a new interactive component, create it in `src/components/interactive/`, 
 
 `<ArticleVideo slug="<slug>" />` embeds the narrated explainer video rendered by the Remotion project in `video/` (see `video/README.md`). Place it after the article's introduction in both `ja/` and `en/`. The component reads `src/data/article-videos.json` and renders nothing until the video has been rendered.
 
+### Archify Diagrams
+
+`<ArchifyDiagram slug="<slug>" name="<name>" />` embeds a figure drawn with Archify from `diagrams/<slug>/<name>.{ja,en}.json`. Build it with `node scripts/build-diagrams.mjs <slug>` and review it with `node scripts/preview-diagrams.mjs <slug>` before using it; see `diagrams/README.md`. Use the same diagrams in the same order in `ja/` and `en/`, each on its own line with blank lines around it. The component throws when the diagram is not built.
+
 ## Code Blocks
 
 Use fenced code blocks with a language identifier for syntax highlighting:
@@ -51,6 +55,8 @@ const x = 1;
 rehype-pretty-code (Shiki) handles highlighting at build time.
 
 ## Mermaid Diagrams
+
+Prefer `<ArchifyDiagram>` (above) for architecture, sequence, workflow, state, and data-flow figures. Mermaid remains available for other chart types and quick sketches.
 
 Use a fenced code block with `mermaid` language to render diagrams:
 

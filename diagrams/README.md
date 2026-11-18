@@ -1,0 +1,62 @@
+# Archify diagrams
+
+Figures in blog posts drawn with [Archify](https://github.com/tt-a1i/archify) (Apache-2.0). Each figure is a typed JSON source that Archify validates, lays out, and renders; the post shows a script-free embed of the result and opens Archify's interactive viewer (focus, path tracing, search, PNG/SVG export) in a modal.
+
+## Setup
+
+- Install the archify skill at user level (it lands in `~/.agents/skills/archify`), then check it:
+
+  ```sh
+  npx -y skills@latest add https://archify.si --skill archify --agent github-copilot --global --copy --yes
+  node ~/.agents/skills/archify/bin/archify.mjs doctor
+  ```
+
+  Set `ARCHIFY_HOME` when the skill lives elsewhere.
+- Chrome or Edge: Archify's browser check and `scripts/preview-diagrams.mjs` drive it headlessly (`CHROME_PATH` overrides the lookup for the preview).
+
+## Files
+
+| Path | Contents |
+| --- | --- |
+| `diagrams/<slug>/<name>.<ja\|en>.json` | Sources (Archify JSON-IR). Every diagram needs both languages. |
+| `diagrams/locales/ja.json` | Japanese viewer UI catalog, injected as `meta.translations` (Archify's `examples/locales/ja.json` plus the 25 keys it lacked, translated for this site). |
+| `public/diagrams/<slug>/<name>.<locale>.embed.html` | Generated. Script-free figure shown in the article. |
+| `public/diagrams/<slug>/<name>.<locale>.html` | Generated. Full interactive viewer. |
+| `public/diagrams/_archify/` | Generated. Shared fonts/CSS/JS (content-hashed) and Archify's license notices. |
+| `src/data/archify-diagrams/<slug>.json` | Generated. Title, type, viewBox size, and hash read by `<ArchifyDiagram>`. |
+
+Commit the generated files (GitHub Actions does not run Archify) and never edit them by hand.
+
+## Workflow
+
+1. Write `diagrams/<slug>/<name>.ja.json` and `.en.json`. Omit `meta.output`, `meta.locale`, `meta.translations`, `meta.visual_preset`, and `meta.quality_profile`: the build fills them in (site defaults: `editorial` preset, `showcase` quality).
+2. Build: `node scripts/build-diagrams.mjs <slug> [name]`. Every diagram goes through `archify finalize` (schema validation, delivery, strict artifact check, real-browser check) before it is published. A failure prints Archify's diagnostics; fix the source and rerun.
+3. Look at it: `node scripts/preview-diagrams.mjs <slug> [name]` writes PNGs of the article figure (light and dark, at its desktop width) to `.archify-build/preview/<slug>/`. The automated checks do not catch everything (for example a sequence segment title hidden behind a message label), so review every figure.
+4. Embed it in both `content/blog/ja/<slug>.mdx` and `content/blog/en/<slug>.mdx`, on its own line with blank lines around it:
+
+   ```mdx
+   <ArchifyDiagram slug="model-context-protocol" name="host-client-server" />
+   ```
+
+5. `npm test` runs `src/lib/archify-diagrams.test.ts`, which checks that every tag resolves to a built diagram in the post's language, that both languages use the same diagrams in the same order, and that the published files match the metadata.
+
+`node scripts/build-diagrams.mjs` without arguments rebuilds everything and prunes outputs whose sources are gone.
+
+## Sizing
+
+The article column is 720px wide, and the embed adds 8px of padding on each side.
+
+- A figure up to 704px wide (`viewBox` width) fits the column; narrow ones are scaled up to 1.25×.
+- Wider figures break out of the column on wide screens, up to 1040px. Beyond that they shrink, and so does the text.
+- Archify's text is small: node labels are 11–12px, sublabels about 9px (7px in workflows), relationship labels 8–11px. Aim for a width of about 700px or less, prefer vertical layouts, keep labels short, and leave the details to the prose.
+
+## Authoring notes
+
+Read the archify skill first (`~/.agents/skills/archify/SKILL.md`, then `references/authoring-defaults.md` and the schema and example for the type). Notes from this blog:
+
+- **Choosing a type.** Components and boundaries → `architecture`; steps, decisions, and loops → `workflow`; calls and replies over time → `sequence`; pipelines → `dataflow`; states → `lifecycle`; tables → `erd`; types → `class`; containment → `tree`. Keep Mermaid for chart types Archify does not draw (pie, gantt, quadrant, xychart, mindmap, gitGraph, journey) and for figures too small to gain anything.
+- **Language.** Write the `ja` source entirely in Japanese, keeping code identifiers, protocol names, and product names as they are, and the `en` source in English. Use the same IDs and structure in both.
+- **Legend.** The default legend names node types generically (`フロントエンド`, `バックエンド`, …); workflow defaults are agent-centric (`エージェントロジック`, `ツール実行`, …). Rename each entry to what its color means in the figure with `meta.legend.entries.<type>.label`, or set `meta.legend.mode` to `"hidden"` when color adds nothing to the labels.
+- **Sequence.** Put the first message of a segment at least 30px below the segment's `from`, space messages about 28px apart, and leave at least 16px between segments. Self-messages are not supported: describe the step in a `note` on a neighboring message. Mermaid `loop`/`alt`/`opt`/`par` blocks become labeled segments. Use `emphasis` for the main call, `return` for replies, `dashed` for asynchronous messages, and `security` for authentication or approval.
+- **Architecture.** Place nodes with `pos`/`size` (about 150×56), main path top to bottom or left to right. A boundary is the padded box around its members, so keep every non-member outside it. For nested boundaries, give the outer one a larger `pad` (about 48) and leave room at the top left so both labels show.
+- **Workflow.** Use schema version 2: lanes are rows (an actor or a stage), columns go from 0 to 5, `mainPath` lists the happy path, and the `decision`, `success`, and `failure` icons mark branches and outcomes. The canvas is at least about 790px wide, so a workflow usually breaks out of the column.

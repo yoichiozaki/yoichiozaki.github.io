@@ -14,6 +14,9 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Remotion sub-project with its own package.json / tsconfig.
     "video/**",
+    // Archify viewer runtime copied verbatim by scripts/build-diagrams.mjs.
+    "public/diagrams/**",
+    ".archify-build/**",
   ]),
 ]);
 

@@ -25,7 +25,9 @@ src/lib/blog.ts               → Blog post loader (reads content/blog/{locale}/
 src/i18n/                     → Locale config & dictionary loader
 src/data/projects.ts          → Portfolio project data
 src/data/article-videos.json  → Generated metadata for embedded explainer videos
+src/data/archify-diagrams/    → Generated metadata for Archify diagrams (one JSON per post)
 content/blog/{locale}/        → MDX blog posts (ja/, en/)
+diagrams/                     → Archify diagram sources (diagrams/{slug}/{name}.{ja,en}.json) and docs
 messages/{locale}.json        → UI translation strings
 video/                        → Remotion sub-project that renders the article videos (own package.json)
 ```
@@ -64,6 +66,7 @@ tags: ["Tag1", "Tag2"]
 - MDX custom components are wired through `src/app/[locale]/blog/[slug]/page.tsx`
 - Code blocks in MDX get automatic syntax highlighting and a copy button via `CodeBlock` (wraps `CopyCodeBlock`)
 - Mermaid code blocks (` ```mermaid `) are rendered client-side as SVG diagrams (theme-aware, no build step needed)
+- Architecture, sequence, workflow, state, and data-flow figures are drawn with Archify: `<ArchifyDiagram slug="..." name="..." />` (see "Archify Diagrams" below); keep Mermaid for chart types Archify does not draw
 - **Code blocks must always have a language tag** (e.g., `go`, `text`) — untagged blocks cause MDX to interpret `{}` as JSX
 - Interactive components from `src/components/interactive/` can be used as MDX tags (e.g., `<GoRoutineVisualizer />`)
 - When quoting external source code, always link to the upstream repository
@@ -130,6 +133,15 @@ tags: ["Tag1", "Tag2"]
 - **Mermaid**: `src/components/Mermaid.tsx` — Client component that dynamically imports mermaid, renders SVG with dark/light theme support via `useTheme()`, `securityLevel: "strict"`
 - **Dark mode**: Mermaid re-renders automatically when theme toggles (via `useTheme()` + `useEffect` dependency)
 - **Usage in MDX**: Simply use a ` ```mermaid ` fenced code block — no imports or custom components needed
+
+### Archify Diagrams
+
+- **Usage in MDX**: `<ArchifyDiagram slug="model-context-protocol" name="host-client-server" />` in both `ja/` and `en/` (same diagrams, same order)
+- **Sources**: `diagrams/{slug}/{name}.{ja,en}.json` — [Archify](https://github.com/tt-a1i/archify) JSON-IR; the archify skill is installed at user level (`~/.agents/skills/archify`); authoring and sizing rules in `diagrams/README.md`
+- **Build**: `node scripts/build-diagrams.mjs {slug}` runs `archify finalize` (validation + real-browser check) and writes `public/diagrams/{slug}/` (script-free `.embed.html` + interactive viewer `.html`), shared runtime in `public/diagrams/_archify/`, metadata in `src/data/archify-diagrams/{slug}.json` — all generated; commit them, never edit by hand
+- **Review**: `node scripts/preview-diagrams.mjs {slug}` screenshots the article figure (light/dark) into `.archify-build/preview/`
+- **Component**: `src/components/ArchifyDiagram.tsx` (server, reads metadata) + `ArchifyDiagramFrame.tsx` (client: theme sync, wide figures break out of the column, interactive viewer in a `<dialog>`); UI strings in `messages/*.json` (`archifyDiagram`)
+- `src/lib/archify-diagrams.test.ts` checks that every tag resolves to a built diagram and that both languages match
 
 ### Article Videos
 
