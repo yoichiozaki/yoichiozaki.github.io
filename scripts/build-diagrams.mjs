@@ -189,10 +189,11 @@ function findBlocks(html) {
   const css = largest("style");
   const js = largest("script");
   const i18n = blocks.find((b) => b.tag === "script" && /\bid="archify-i18n-data"/.test(b.attrs));
+  const notices = blocks.find((b) => b.tag === "script" && /\bid="archify-software-notices"/.test(b.attrs));
   if (!fonts || !css || css.body.length < 50_000 || !js || js.body.length < 100_000) {
     throw new Error("unexpected Archify template layout; update scripts/build-diagrams.mjs");
   }
-  return { fonts, css, js, i18n };
+  return { fonts, css, js, i18n, notices };
 }
 
 function replaceBlocks(html, replacements) {
@@ -234,8 +235,23 @@ function embedScript(viewerFile) {
 </script>`;
 }
 
+function viewerFonts(fontsFile) {
+  // The page takes the fonts from the shared stylesheet. Archify's exporter reads
+  // the text of #archify-fonts to embed them in SVG/PNG downloads, so fill that
+  // (inert) element from the same file instead of inlining ~95 KB per diagram.
+  const href = JSON.stringify(`../_archify/${fontsFile}`);
+  return `<link rel="stylesheet" href="../_archify/${fontsFile}">
+  <style id="archify-fonts" media="not all"></style>
+  <script>
+    fetch(${href})
+      .then(function (r) { return r.ok ? r.text() : ""; })
+      .then(function (css) { document.getElementById("archify-fonts").textContent = css; })
+      .catch(function () {});
+  </script>`;
+}
+
 function publish(source, verifiedHtml) {
-  const { fonts, css, js, i18n } = findBlocks(verifiedHtml);
+  const { fonts, css, js, i18n, notices } = findBlocks(verifiedHtml);
   const fontsFile = writeShared("fonts", "css", fonts.body);
   const cssFile = writeShared("archify", "css", css.body);
   const jsFile = writeShared("archify", "js", js.body);
@@ -244,8 +260,8 @@ function publish(source, verifiedHtml) {
   const viewerFile = `${source.name}.${source.locale}.html`;
   const embedFile = `${source.name}.${source.locale}.embed.html`;
 
-  // The viewer keeps #archify-fonts inline: its exporter embeds that text into SVG/PNG output.
   const viewer = replaceBlocks(verifiedHtml, [
+    [fonts, viewerFonts(fontsFile)],
     [css, link(cssFile)],
     [js, `<script src="../_archify/${jsFile}"></script>`],
   ]);
@@ -256,6 +272,8 @@ function publish(source, verifiedHtml) {
     [js, embedScript(viewerFile)],
   ];
   if (i18n) embedReplacements.push([i18n, ""]);
+  // Only the viewer's exporter reads the notices; the files are in _archify/.
+  if (notices) embedReplacements.push([notices, "<!-- Notices: ../_archify/NOTICE, ../_archify/THIRD_PARTY_NOTICES.md -->"]);
   let embed = replaceBlocks(verifiedHtml, embedReplacements);
   embed = embed.replace(/<html\b([^>]*)>/, (tag, attrs) => {
     if (/\bdata-embed=/.test(attrs)) return tag;
