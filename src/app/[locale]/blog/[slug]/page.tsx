@@ -203,6 +203,15 @@ import {
   CapabilityLeverMap,
   SortKeyStrategyLab,
   GridPaginationVisualizer,
+  IgniteKeynoteTimeline,
+  IgniteStatusChart,
+  IgniteAnnouncementExplorer,
+  IgniteStackMap,
+  IgniteCopilotTcoChart,
+  IgniteModelCostChart,
+  IgnitePatchTuesdayChart,
+  IgniteSupplyAuthorityMap,
+  IgniteCashFlowChart,
 } from "@/components/interactive";
 
 const rehypePrettyCodeOptions = {
@@ -420,6 +429,15 @@ function getMdxComponents(locale: string) {
     CapabilityLeverMap: () => <CapabilityLeverMap locale={locale} />,
     SortKeyStrategyLab: () => <SortKeyStrategyLab locale={locale} />,
     GridPaginationVisualizer: () => <GridPaginationVisualizer locale={locale} />,
+    IgniteKeynoteTimeline: () => <IgniteKeynoteTimeline locale={locale} />,
+    IgniteStatusChart: () => <IgniteStatusChart locale={locale} />,
+    IgniteAnnouncementExplorer: () => <IgniteAnnouncementExplorer locale={locale} />,
+    IgniteStackMap: () => <IgniteStackMap locale={locale} />,
+    IgniteCopilotTcoChart: () => <IgniteCopilotTcoChart locale={locale} />,
+    IgniteModelCostChart: () => <IgniteModelCostChart locale={locale} />,
+    IgnitePatchTuesdayChart: () => <IgnitePatchTuesdayChart locale={locale} />,
+    IgniteSupplyAuthorityMap: () => <IgniteSupplyAuthorityMap locale={locale} />,
+    IgniteCashFlowChart: () => <IgniteCashFlowChart locale={locale} />,
   };
 }
 

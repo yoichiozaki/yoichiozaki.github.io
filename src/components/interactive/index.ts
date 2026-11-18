@@ -229,3 +229,14 @@ export { OntologyInterpretationMap, SemanticViewWalkthrough } from "./OntologyLa
 export { JudgeGateSimulator } from "./JudgeGateSimulator";
 export { CapabilityLeverMap } from "./CapabilityLeverMap";
 export { SortKeyStrategyLab, GridPaginationVisualizer } from "./GridReorderLabs";
+export {
+  IgniteKeynoteTimeline,
+  IgniteStatusChart,
+  IgniteAnnouncementExplorer,
+  IgniteStackMap,
+  IgniteCopilotTcoChart,
+  IgniteModelCostChart,
+  IgnitePatchTuesdayChart,
+  IgniteSupplyAuthorityMap,
+  IgniteCashFlowChart,
+} from "./Ignite2026Diagrams";
