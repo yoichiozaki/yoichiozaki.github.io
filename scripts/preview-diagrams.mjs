@@ -24,6 +24,9 @@ const COLUMN_WIDTH = 720;
 const WIDE_LIMIT = 1040;
 const EMBED_PADDING = 16;
 const MAX_UPSCALE = 1.25;
+// Headless Chrome will not make a window narrower than about 500px; narrower
+// figures are previewed at this width (scaled up) instead of being clipped.
+const MIN_WINDOW = 520;
 
 function figureWidth(viewBoxWidth) {
   const natural = viewBoxWidth + EMBED_PADDING;
@@ -83,7 +86,7 @@ function main() {
       for (const locale of locales) {
         const entry = meta[diagram][locale];
         if (!entry) continue;
-        const width = figureWidth(entry.width);
+        const width = Math.max(MIN_WINDOW, figureWidth(entry.width));
         const height = Math.ceil(((width - EMBED_PADDING) * entry.height) / entry.width + EMBED_PADDING) + 2;
         const page = pathToFileURL(path.join(PUBLIC_DIR, slug, `${diagram}.${locale}.embed.html`));
         for (const theme of themes) {
