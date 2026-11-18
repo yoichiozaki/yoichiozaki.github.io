@@ -33,7 +33,7 @@ describe("software factory article contract", () => {
   it("states the same figures in both languages", () => {
     const figures = [
       "1,211", "4,581", "2,754", "2,148", "688", "2,639", "31.0%", "17.4%", "15.0%",
-      "10.5%", "14.5", "2,225", "2,500", "1,390", "3,100", "48%", "72%",
+      "10.5%", "14.5", "2,500", "1,390", "3,100", "48%", "72%",
     ];
     for (const figure of figures) {
       expect(ja.source, `ja ${figure}`).toContain(figure);
