@@ -68,6 +68,15 @@ export function ArchifyDiagramFrame({ title, embedSrc, viewerSrc, width, wide, a
     document.documentElement.style.overflow = "";
   };
 
+  // An open <dialog> removed by a client-side navigation (e.g. Back) never fires
+  // `close`, so release the page scroll on unmount as well.
+  useEffect(
+    () => () => {
+      document.documentElement.style.overflow = "";
+    },
+    [],
+  );
+
   const onViewerLoad = (event: React.SyntheticEvent<HTMLIFrameElement>) => {
     // The viewer takes focus, so Escape no longer reaches the dialog. Archify calls
     // preventDefault on the Escape presses it uses itself (menus, focus, route…).

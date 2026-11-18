@@ -136,15 +136,35 @@ function formatDiagnostics(receipt) {
   return lines;
 }
 
-function atomicWrite(file, content) {
+const RETRYABLE_RENAME = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Writes through a temp file and a rename. On Windows the rename fails while
+ * another process (indexer, antivirus, git, a browser) has the target open, so
+ * it retries before giving up. `existingIsFine` is only for content-addressed
+ * files, where an existing target already holds these bytes.
+ */
+function atomicWrite(file, content, { existingIsFine = false } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
   fs.writeFileSync(tmp, content);
-  try {
-    fs.renameSync(tmp, file);
-  } catch (error) {
-    fs.rmSync(tmp, { force: true });
-    if (!fs.existsSync(file)) throw error;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (error) {
+      const alreadyThere = existingIsFine && fs.existsSync(file);
+      if (alreadyThere || !RETRYABLE_RENAME.has(error.code) || attempt >= 10) {
+        fs.rmSync(tmp, { force: true });
+        if (alreadyThere) return;
+        throw error;
+      }
+      sleepSync(100 * attempt);
+    }
   }
 }
 
@@ -152,7 +172,7 @@ function writeShared(kind, ext, content) {
   const hash = createHash("sha256").update(content).digest("hex").slice(0, 12);
   const file = `${kind}.${hash}.${ext}`;
   const target = path.join(SHARED_DIR, file);
-  if (!fs.existsSync(target)) atomicWrite(target, content);
+  if (!fs.existsSync(target)) atomicWrite(target, content, { existingIsFine: true });
   return file;
 }
 
@@ -257,6 +277,35 @@ function publish(source, verifiedHtml) {
   };
 }
 
+// Under load Chrome can outlive Archify's browser check; a rerun usually passes.
+const TRANSIENT_CODES = new Set(["viewer/temp-cleanup-incomplete"]);
+const MAX_ATTEMPTS = 3;
+const retainedProfiles = new Set();
+
+function noteRetainedProfiles(receipt) {
+  for (const d of receipt?.diagnostics ?? []) {
+    const dir = d.evidence?.retainedDirectory;
+    if (typeof dir !== "string") continue;
+    const name = path.relative(os.tmpdir(), dir);
+    if (name.startsWith("archify-") && !name.includes(path.sep)) retainedProfiles.add(dir);
+  }
+}
+
+function removeRetainedProfiles() {
+  for (const dir of retainedProfiles) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 });
+    } catch {
+      // Chrome still holds it; leave it for the OS temp cleanup.
+    }
+  }
+}
+
+function isTransientFailure(receipt) {
+  const errors = (receipt?.diagnostics ?? []).filter((d) => (d.severity ?? "error") === "error");
+  return errors.length > 0 && errors.every((d) => TRANSIENT_CODES.has(d.code));
+}
+
 function fitNote(width) {
   const natural = width + EMBED_PADDING;
   if (natural <= COLUMN_WIDTH) return `fits the ${COLUMN_WIDTH}px column`;
@@ -274,16 +323,22 @@ async function buildOne(source, jaCatalog) {
     return { source, ok: false, lines: [`${rel(source.file)}: ${error.message}`] };
   }
   const workDir = path.join(BUILD_DIR, source.slug, `${source.name}.${source.locale}`);
-  fs.rmSync(workDir, { recursive: true, force: true });
-  fs.mkdirSync(workDir, { recursive: true });
-  fs.writeFileSync(path.join(workDir, "candidate.json"), `${JSON.stringify(candidate, null, 2)}\n`);
-
   const quality = candidate.meta.quality_profile;
-  const { code, stdout, stderr } = await run(
-    ["finalize", candidate.diagram_type, "candidate.json", candidate.meta.output, "--quality", quality, "--json"],
-    workDir,
-  );
-  const receipt = parseReceipt(stdout);
+  let code, stdout, stderr, receipt;
+  for (let attempt = 1; ; attempt++) {
+    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    fs.mkdirSync(workDir, { recursive: true });
+    fs.writeFileSync(path.join(workDir, "candidate.json"), `${JSON.stringify(candidate, null, 2)}\n`);
+    ({ code, stdout, stderr } = await run(
+      ["finalize", candidate.diagram_type, "candidate.json", candidate.meta.output, "--quality", quality, "--json"],
+      workDir,
+    ));
+    receipt = parseReceipt(stdout);
+    if (code === 0 && receipt?.ok) break;
+    noteRetainedProfiles(receipt);
+    if (attempt >= MAX_ATTEMPTS || !isTransientFailure(receipt)) break;
+    await new Promise((resolve) => setTimeout(resolve, 3000 * attempt));
+  }
   if (code !== 0 || !receipt?.ok) {
     const lines = [`FAIL  ${id} (${candidate.diagram_type})`];
     if (receipt?.gates) lines.push(`      gates: ${JSON.stringify(receipt.gates)}`);
@@ -424,6 +479,7 @@ async function main() {
   copyNotices();
 
   const results = await pool(sources, jobs, (source) => buildOne(source, jaCatalog));
+  removeRetainedProfiles();
 
   for (const s of new Set(results.map((r) => r.source.slug))) {
     const metaFile = path.join(META_DIR, `${s}.json`);

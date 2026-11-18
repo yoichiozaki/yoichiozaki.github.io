@@ -117,7 +117,11 @@ function main() {
       }
     }
   } finally {
-    fs.rmSync(profile, { recursive: true, force: true });
+    try {
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+    } catch {
+      // The last Chrome may still be shutting down; the profile is in the OS temp folder.
+    }
   }
   if (failures) process.exit(1);
 }
