@@ -66,7 +66,7 @@ tags: ["Tag1", "Tag2"]
 - MDX custom components are wired through `src/app/[locale]/blog/[slug]/page.tsx`
 - Code blocks in MDX get automatic syntax highlighting and a copy button via `CodeBlock` (wraps `CopyCodeBlock`)
 - Mermaid code blocks (` ```mermaid `) are rendered client-side as SVG diagrams (theme-aware, no build step needed)
-- Architecture, sequence, workflow, state, and data-flow figures are drawn with Archify: `<ArchifyDiagram slug="..." name="..." />` (see "Archify Diagrams" below); keep Mermaid for chart types Archify does not draw
+- Architecture, sequence, workflow, state, and data-flow figures are drawn with Archify: `<ArchifyDiagram slug="..." name="..." />` (see "Archify Diagrams" below); keep Mermaid for chart types Archify does not draw and for timelines dated only by year or month
 - **Code blocks must always have a language tag** (e.g., `go`, `text`) — untagged blocks cause MDX to interpret `{}` as JSX
 - Interactive components from `src/components/interactive/` can be used as MDX tags (e.g., `<GoRoutineVisualizer />`)
 - When quoting external source code, always link to the upstream repository

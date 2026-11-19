@@ -56,7 +56,7 @@ rehype-pretty-code (Shiki) handles highlighting at build time.
 
 ## Mermaid Diagrams
 
-Prefer `<ArchifyDiagram>` (above) for architecture, sequence, workflow, state, and data-flow figures. Mermaid remains available for other chart types and quick sketches.
+Prefer `<ArchifyDiagram>` (above) for architecture, sequence, workflow, state, and data-flow figures. Mermaid remains available for other chart types, timelines dated only by year or month, and quick sketches.
 
 Use a fenced code block with `mermaid` language to render diagrams:
 
