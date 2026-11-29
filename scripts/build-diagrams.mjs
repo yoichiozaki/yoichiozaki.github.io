@@ -44,6 +44,17 @@ const COLUMN_WIDTH = 720;
 const WIDE_LIMIT = 1040;
 const EMBED_PADDING = 16;
 
+// Archify falls back to Chinese fonts ('PingFang SC', 'Microsoft YaHei', …) for
+// CJK text, which draws Japanese kanji with Chinese glyph shapes. Every font stack
+// that names one gets these Japanese fonts in front of it; Latin text is unaffected.
+const JAPANESE_FONTS = {
+  sans: ["'Hiragino Sans'", "'Hiragino Kaku Gothic ProN'", "'Yu Gothic UI'", "'Yu Gothic'", "Meiryo", "'Noto Sans CJK JP'", "'Noto Sans JP'"],
+  mono: ["'Hiragino Sans'", "'Hiragino Kaku Gothic ProN'", "'Yu Gothic UI'", "'Yu Gothic'", "Meiryo", "'Noto Sans Mono CJK JP'", "'Noto Sans CJK JP'", "'Noto Sans JP'"],
+  serif: ["'Hiragino Mincho ProN'", "'Yu Mincho'", "'Noto Serif CJK JP'", "'Noto Serif JP'"],
+};
+const CHINESE_FONT = /\b(?:SC|TC|HK|GB)\b|YaHei|JhengHei|SimSun|SimHei|STSong|STHeiti|Songti|Heiti/i;
+const FONT_STACK = /font-family:\s*([^;{}"\n]+)/g;
+
 const archifyHome = process.env.ARCHIFY_HOME ?? path.join(os.homedir(), ".agents", "skills", "archify");
 const archifyBin = path.join(archifyHome, "bin", "archify.mjs");
 const NOTICE_FILES = ["LICENSE", "LICENSE-MIT", "NOTICE", "THIRD_PARTY_NOTICES.md", "assets/JetBrainsMono-OFL.txt"];
@@ -250,7 +261,40 @@ function viewerFonts(fontsFile) {
   </script>`;
 }
 
+const unquote = (family) => family.trim().replace(/\s*!important$/, "").replace(/^'(.*)'$/, "$1").toLowerCase();
+const JAPANESE_FONT_NAMES = new Set(Object.values(JAPANESE_FONTS).flat().map(unquote));
+
+/** Index of the first Chinese font in a stack, or -1 when a Japanese font precedes it (or there is none). */
+function chineseFontFirst(families) {
+  const names = families.map(unquote);
+  const chinese = names.findIndex((name) => CHINESE_FONT.test(name));
+  return chinese >= 0 && !names.slice(0, chinese).some((name) => JAPANESE_FONT_NAMES.has(name)) ? chinese : -1;
+}
+
+function preferJapaneseFonts(html) {
+  const patched = html.replace(FONT_STACK, (declaration, stack) => {
+    const families = stack.split(",").map((family) => family.trim()).filter(Boolean);
+    const chinese = chineseFontFirst(families);
+    if (chinese < 0) return declaration;
+    const generic = unquote(families.at(-1));
+    const japanese = JAPANESE_FONTS[generic === "serif" ? "serif" : generic === "monospace" ? "mono" : "sans"];
+    return `font-family: ${[...families.slice(0, chinese), ...japanese, ...families.slice(chinese)].join(", ")}`;
+  });
+  // A Chinese font written some other way (double quotes, the `font` shorthand) would slip through.
+  const okStacks = [...patched.matchAll(FONT_STACK)]
+    .filter((m) => chineseFontFirst(m[1].split(",")) < 0)
+    .map((m) => [m.index, m.index + m[0].length]);
+  for (const m of patched.matchAll(/PingFang|YaHei|JhengHei|Hiragino Sans GB|CJK (?:SC|TC|HK)|Songti|STSong|SimSun|SimHei/g)) {
+    if (!okStacks.some(([start, end]) => m.index >= start && m.index < end)) {
+      const context = patched.slice(Math.max(0, m.index - 80), m.index + 40).replace(/\s+/g, " ");
+      throw new Error(`a Chinese font is not preceded by Japanese fonts ("…${context}…"); update preferJapaneseFonts in scripts/build-diagrams.mjs`);
+    }
+  }
+  return patched;
+}
+
 function publish(source, verifiedHtml) {
+  verifiedHtml = preferJapaneseFonts(verifiedHtml);
   const { fonts, css, js, i18n, notices } = findBlocks(verifiedHtml);
   const fontsFile = writeShared("fonts", "css", fonts.body);
   const cssFile = writeShared("archify", "css", css.body);
@@ -347,8 +391,10 @@ async function buildOne(source, jaCatalog) {
     fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     fs.mkdirSync(workDir, { recursive: true });
     fs.writeFileSync(path.join(workDir, "candidate.json"), `${JSON.stringify(candidate, null, 2)}\n`);
+    // --no-update-notice keeps Archify's "new version available" banner off published
+    // pages; the receipt still reports the update, and main() prints it.
     ({ code, stdout, stderr } = await run(
-      ["finalize", candidate.diagram_type, "candidate.json", candidate.meta.output, "--quality", quality, "--json"],
+      ["finalize", candidate.diagram_type, "candidate.json", candidate.meta.output, "--quality", quality, "--no-update-notice", "--json"],
       workDir,
     ));
     receipt = parseReceipt(stdout);

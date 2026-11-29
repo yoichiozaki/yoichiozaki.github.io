@@ -43,18 +43,22 @@
       } catch (_) { return null; }
     }
 
-    function copyReaderText(value) {
+    function copyReaderText(value, container) {
       function fallbackCopy() {
+        var previousFocus = document.activeElement;
         var field = document.createElement('textarea');
         field.value = value;
         field.setAttribute('readonly', '');
         field.style.position = 'fixed';
         field.style.opacity = '0';
-        document.body.appendChild(field);
+        (container || document.body).appendChild(field);
         field.select();
         var copied = false;
         try { copied = document.execCommand('copy'); } catch (_) {}
         field.remove();
+        if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+          try { previousFocus.focus({ preventScroll: true }); } catch (_) { try { previousFocus.focus(); } catch (_) {} }
+        }
         return copied;
       }
       var policy = document.permissionsPolicy || document.featurePolicy;
@@ -65,6 +69,71 @@
       }
       return Promise.resolve(fallbackCopy());
     }
+
+    (function () {
+      var trigger = document.getElementById('code-analysis-info');
+      if (!trigger) return;
+      var dialog = document.getElementById('code-analysis-dialog');
+      var status = document.getElementById('code-analysis-copy-status');
+      trigger.addEventListener('click', function () {
+        status.textContent = '';
+        dialog.showModal();
+        trigger.setAttribute('aria-expanded', 'true');
+      });
+      dialog.addEventListener('close', function () {
+        trigger.setAttribute('aria-expanded', 'false');
+        trigger.focus({ preventScroll: true });
+      });
+      // Keep Viewer shortcuts outside the modal while allowing native dialog keys.
+      dialog.addEventListener('keydown', function (event) { event.stopPropagation(); });
+      dialog.addEventListener('click', function (event) {
+        if (event.target !== dialog) return;
+        var bounds = dialog.getBoundingClientRect();
+        if (event.clientX < bounds.left || event.clientX > bounds.right ||
+            event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
+      });
+      document.getElementById('code-analysis-copy').addEventListener('click', function () {
+        var prompt = document.getElementById('code-analysis-prompt').textContent;
+        copyReaderText(prompt, dialog).then(function (copied) {
+          status.textContent = viewerText(copied ? 'viewer.common.copied' : 'viewer.common.copyFailed');
+        });
+      });
+    })();
+
+    (function () {
+      var menu = document.getElementById('page-feedback-menu');
+      if (!menu) return;
+      var summary = menu.querySelector('summary');
+      var copyBtn = menu.querySelector('[data-copy-email]');
+      var copyTimer = null;
+      document.addEventListener('click', function (event) {
+        if (menu.open && !menu.contains(event.target)) menu.open = false;
+      });
+      menu.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && menu.open) {
+          event.stopPropagation();
+          menu.open = false;
+          if (summary) summary.focus({ preventScroll: true });
+        }
+      });
+      if (copyBtn) {
+        var label = copyBtn.querySelector('[data-copy-label]');
+        var initialText = label ? label.textContent : '';
+        copyBtn.addEventListener('click', function () {
+          var email = copyBtn.getAttribute('data-copy-email') || '';
+          copyReaderText(email, menu).then(function (copied) {
+            if (!label) return;
+            label.textContent = viewerText(copied ? 'viewer.common.copied' : 'viewer.common.copyFailed');
+            copyBtn.classList.toggle('is-copied', Boolean(copied));
+            clearTimeout(copyTimer);
+            copyTimer = setTimeout(function () {
+              label.textContent = initialText;
+              copyBtn.classList.remove('is-copied');
+            }, 1800);
+          });
+        });
+      }
+    })();
 
     function hasDrawableGeometry(element) {
       if (!element || element.hasAttribute('data-ambient-flow-overlay')) return false;
@@ -87,6 +156,34 @@
         }
       });
     }
+
+    (function () {
+      function attachToolbarNavigation(toolbar, selector) {
+        if (!toolbar) return;
+        toolbar.addEventListener('keydown', function (event) {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+          var controls = Array.from(toolbar.querySelectorAll(selector)).filter(function (control) {
+            return !control.disabled && !control.hidden && control.getClientRects().length;
+          });
+          var current = controls.indexOf(event.target.closest('button'));
+          if (current < 0) return;
+          var next = event.key === 'Home' ? 0
+            : event.key === 'End' ? controls.length - 1
+              : (current + (event.key === 'ArrowRight' ? 1 : -1) + controls.length) % controls.length;
+          if (next === current) return;
+          event.preventDefault();
+          controls[next].focus();
+        });
+      }
+
+      attachToolbarNavigation(
+        document.querySelector('.toolbar'),
+        ':scope > .toolbar-group > button, :scope > .toolbar-group > .preset-wrap > #btn-preset, :scope > .analysis-entry, :scope > .export-wrap > #btn-export'
+      );
+      attachToolbarNavigation(document.querySelector('.diagram-nav'), ':scope > button');
+      attachToolbarNavigation(document.querySelector('.rail-controls'), ':scope > button');
+    })();
 
     /* ============================================================
        Visual style try-on — one topology, four bundled presets.
@@ -305,13 +402,21 @@
       }
 
       function diagramFilename() {
-        var title = (document.title || 'diagram')
-          .replace(/\s+Architecture(\s+Diagram)?$/i, '')
-          .replace(/\s+Diagram$/i, '')
-          .trim();
-        return title.replace(/[^a-z0-9_\-]+/gi, '-')
-                    .toLowerCase()
-                    .replace(/^-+|-+$/g, '') || 'diagram';
+        // Prefer the authored heading: the document title may carry a
+        // locale-specific page decoration ("Diagram", "Diagrama", ...).
+        // Without a heading, keep the complete document title; suffix-like
+        // words in either source are authored text and are not stripped.
+        var heading = document.querySelector('.header h1');
+        var title = (heading && heading.textContent || '').trim() ||
+          (document.title || '').trim();
+        // A mark is kept only while attached to a letter or number base;
+        // a detached mark (the variation selector after an emoji, say)
+        // would otherwise survive as an invisible filename.
+        var name = title.replace(/([\p{L}\p{N}])(\p{M}+)|\p{M}+/gu, '$1$2')
+                        .replace(/[^\p{L}\p{M}\p{N}_\-]+/gu, '-')
+                        .toLowerCase()
+                        .replace(/^-+|-+$/g, '');
+        return name || 'diagram';
       }
 
       function currentBg() {
@@ -319,6 +424,10 @@
       }
 
       function cleanExportClone(clone) {
+        Array.prototype.forEach.call(clone.querySelectorAll('a[data-archify-authored-href]'), function (anchor) {
+          anchor.setAttribute('href', anchor.getAttribute('data-archify-authored-href'));
+          anchor.removeAttribute('data-archify-authored-href');
+        });
         Array.prototype.forEach.call(clone.querySelectorAll('[data-ambient-flow-overlay]'), function (el) {
           el.remove();
         });
@@ -806,7 +915,7 @@
 
           style.textContent =
             fontCss + "\n" +
-            "svg { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace; }\n" +
+            "svg { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Noto Sans Mono CJK JP', 'Noto Sans CJK JP', 'Noto Sans JP', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace; }\n" +
             hostStyle + "\n" +
             ":root, svg { " + darkTheme.vars + " }\n" +
             "@media (prefers-color-scheme: light) { :root, svg { " + lightTheme.vars + " } }\n" +
@@ -835,7 +944,7 @@
           // Keep this order.
           style.textContent =
             fontCss + "\n" +
-            "svg { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace; }\n" +
+            "svg { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Yu Gothic', Meiryo, 'Noto Sans Mono CJK JP', 'Noto Sans CJK JP', 'Noto Sans JP', 'Noto Sans Mono CJK SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', monospace; }\n" +
             hostStyle + "\n" +
             ":root, svg { " + vars + " }\n";
 
@@ -1256,6 +1365,11 @@
         var vb = svg.viewBox.baseVal;
         var scale = Math.min(1, 1280 / vb.width);
         var data = serializeSvg(scale);
+        var sequence = Archify.motionGovernor && Archify.motionGovernor.sequenceRecordingPlan
+          ? Archify.motionGovernor.sequenceRecordingPlan() : null;
+        // Keep the requested WebM duration. Scale the complete live Sequence
+        // cycle into it so handoffs and the final arrival remain visible.
+        var secondsPerPlanSecond = sequence ? duration / (1000 * sequence.cycle) : 1;
 
         function createMotionScene(root) {
           var rootMatrix = root.getCTM ? root.getCTM() : null;
@@ -1297,27 +1411,33 @@
           }
 
           var edges = Array.prototype.slice.call(root.querySelectorAll('[data-animate="edge"]')).map(function (element, index) {
+            var cue = sequence && sequence.edges.get(element);
+            if (sequence && !cue) return null;
             var computed = getComputedStyle(element);
             return {
               points: samplesFor(element),
               color: computed.stroke && computed.stroke !== 'none' ? computed.stroke : '#22d3ee',
               width: Math.max(1.5, parseFloat(computed.strokeWidth) || 1.5),
-              delay: Math.min(12, authoredStep(element, index)) * 0.16
+              delay: cue ? cue.depart * secondsPerPlanSecond : Math.min(12, authoredStep(element, index)) * 0.16,
+              travel: cue ? cue.travel * secondsPerPlanSecond : 1.75
             };
-          }).filter(function (edge) { return edge.points.length > 1; });
+          }).filter(function (edge) { return edge && edge.points.length > 1; });
 
           var nodes = Array.prototype.slice.call(root.querySelectorAll('[data-node-id][data-animate="node"]')).map(function (element, index) {
             var box;
             try { box = element.getBBox(); } catch (_) { return null; }
             var painted = element.querySelector('[class*="c-"]') || element;
             var computed = getComputedStyle(painted);
+            var windows = sequence && sequence.nodes[element.getAttribute('data-node-id')];
             return {
               x: box.x,
               y: box.y,
               width: box.width,
               height: box.height,
               color: computed.stroke && computed.stroke !== 'none' ? computed.stroke : '#22d3ee',
-              delay: Math.min(12, authoredStep(element, index)) * 0.16
+              pulses: sequence ? (windows || []).map(function (window) {
+                return { delay: window.start * secondsPerPlanSecond, duration: 0.35 * secondsPerPlanSecond };
+              }) : [{ delay: Math.min(12, authoredStep(element, index)) * 0.16, duration: 2.6 }]
             };
           }).filter(Boolean);
 
@@ -1357,8 +1477,7 @@
           ctx.translate(-motionScene.x, -motionScene.y);
 
           motionScene.edges.forEach(function (edge) {
-            var duration = 1.75;
-            var progress = (elapsed - edge.delay) / duration;
+            var progress = (elapsed - edge.delay) / edge.travel;
             if (progress < 0 || progress > 1) return;
             var head = Math.max(0, Math.min(1, progress));
             var tail = Math.max(0, head - 0.24);
@@ -1390,9 +1509,10 @@
           });
 
           motionScene.nodes.forEach(function (node) {
-            var progress = (elapsed - node.delay) / 2.6;
-            if (progress < 0 || progress > 1) return;
-            var pulse = Math.sin(Math.PI * progress);
+            var pulse = node.pulses.reduce(function (peak, window) {
+              var progress = (elapsed - window.delay) / window.duration;
+              return progress < 0 || progress > 1 ? peak : Math.max(peak, Math.sin(Math.PI * progress));
+            }, 0);
             if (pulse <= 0.02) return;
             ctx.save();
             ctx.strokeStyle = node.color;
@@ -1879,6 +1999,21 @@
       var btn = document.getElementById('btn-motion');
       var label = document.getElementById('motion-label');
       var motionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+      var rendering = html.hasAttribute('data-motion-render');
+      if (rendering) {
+        // Render frames seek native animations, including styles from earlier HTML.
+        function prepareRules(rules) {
+          Array.prototype.forEach.call(rules, function (rule) {
+            if (rule.media && rule.media.mediaText === '(prefers-reduced-motion: reduce)') rule.media.mediaText = 'not all';
+            if (rule.cssRules) prepareRules(rule.cssRules);
+          });
+        }
+        Array.prototype.forEach.call(document.styleSheets, function (sheet) {
+          var rules;
+          try { rules = sheet.cssRules; } catch (_) { return; }
+          prepareRules(rules);
+        });
+      }
       var capable = !!(svg && svg.getAttribute('data-animation') === 'trace');
       var readerPaused = false;
       var suspensions = Object.create(null);
@@ -1890,6 +2025,7 @@
       var entryStarted = false;
       var entryPending = new Set();
       var flowCount = 0;
+      var sequencePlan = null;
 
       // Runtime decoration carries geometry and tree visibility only. Keep each
       // flow beside its authored edge so transforms, clipping and crossover
@@ -2243,6 +2379,7 @@
           }
           var record = {
             index: records.length,
+            shape: shape,
             len: len,
             from: shape.getAttribute('data-edge-from') || shape.getAttribute('data-composition-edge-from') || '',
             to: shape.getAttribute('data-edge-to') || shape.getAttribute('data-composition-edge-to') || '',
@@ -2323,6 +2460,15 @@
         var active = records.filter(function (record) { return record.active; });
         if (!active.length && !extras.length) return;
         var cycle = Math.max(RELAY.minCycle, span + RELAY.land + RELAY.rest);
+        if (choreography === 'sequence') {
+          sequencePlan = {
+            cycle: cycle,
+            edges: new Map(active.map(function (record) {
+              return [record.shape, { depart: record.depart, travel: record.travel }];
+            })),
+            nodes: windows
+          };
+        }
         writeKeyframes(active, windows, extras, cycle);
         svg.style.setProperty('--flow-cycle', cycle.toFixed(3) + 's');
         html.style.setProperty('--flow-cycle-chrome', cycle.toFixed(3) + 's');
@@ -2391,7 +2537,7 @@
         } catch (_) {}
       }
       function reducedMotion() {
-        return !!(motionQuery && motionQuery.matches);
+        return !rendering && !!(motionQuery && motionQuery.matches);
       }
       function hasSuspension() {
         return Object.keys(suspensions).length > 0;
@@ -2502,7 +2648,7 @@
         };
       }
       function syncVisibility() {
-        if (document.hidden) {
+        if (document.hidden && !rendering) {
           suspensions.visibility = true;
           html.setAttribute('data-document-hidden', 'true');
         } else {
@@ -2530,6 +2676,7 @@
           release: function () { return false; },
           suspend: function () { return function () { return false; }; },
           isPaused: function () { return true; },
+          reducedMotion: reducedMotion,
           owner: function () { return ''; }
         };
       }
@@ -2565,6 +2712,7 @@
 
       return {
         capable: true,
+        sequenceRecordingPlan: function () { return sequencePlan; },
         pause: function () { return setPaused(true); },
         resume: function () { return setPaused(false); },
         toggle: function () { return setPaused(!readerPaused); },
@@ -2577,10 +2725,52 @@
         release: release,
         suspend: suspend,
         isPaused: effectivePaused,
+        reducedMotion: reducedMotion,
         owner: function () { return owner; }
       };
     })();
 
+
+    /* Authored node explanations are passport-only prose. They are read from
+       one JSON block outside the SVG, so canonical exports stay free of them,
+       and an artifact without explanations carries no block at all. */
+    Archify.explanations = (function () {
+      var element = document.getElementById('archify-explanations-data');
+      var payload = null;
+      if (element) {
+        try {
+          var parsed = JSON.parse(element.textContent || 'null');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payload = parsed;
+        } catch (_) {}
+      }
+      return {
+        node: function (id) {
+          var value = payload && Object.prototype.hasOwnProperty.call(payload, id) ? payload[id] : null;
+          return typeof value === 'string' && value.trim() ? value : null;
+        },
+        count: function () { return payload ? Object.keys(payload).length : 0; }
+      };
+    })();
+    /* Message and flow payloads are reader-only review context keyed by the
+       relationship's data-edge-id. They live in one JSON block outside the SVG
+       so canonical exports never carry them. */
+    Archify.payloads = (function () {
+      var element = document.getElementById('archify-payloads-data');
+      var payloads = null;
+      if (element) {
+        try {
+          var parsed = JSON.parse(element.textContent || 'null');
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) payloads = parsed;
+        } catch (_) {}
+      }
+      return {
+        edge: function (id) {
+          var value = payloads && id && Object.prototype.hasOwnProperty.call(payloads, id) ? payloads[id] : null;
+          return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+        },
+        count: function () { return payloads ? Object.keys(payloads).length : 0; }
+      };
+    })();
     /* Verified repository evidence is emitted only after the renderer checks
        the authored GitHub revision, source blobs, and optional line ranges
        against the explicit --repo-root. It remains outside the SVG so every
@@ -2783,8 +2973,24 @@
       var downstreamCount = document.getElementById('focus-reach-downstream-count');
       var relationshipList = document.getElementById('relationship-lens-list');
       var copyBtn = document.getElementById('btn-focus-copy');
+      var explainBtn = document.getElementById('btn-focus-explain');
+      var explanationFace = document.getElementById('focus-explanation');
+      var explanationTitle = document.getElementById('focus-explanation-title');
+      var explanationBody = document.getElementById('focus-explanation-body');
+      var explanationBack = document.getElementById('focus-explanation-back');
+      var explanationBaseHeight = 0;
       var relationsBtn = document.getElementById('btn-focus-relations');
       var clearBtn = document.getElementById('btn-focus-clear');
+      var parentBackBar = document.getElementById('parent-back-bar');
+      var parentBackBtn = document.getElementById('btn-parent-back');
+      var drilldownsSection = document.getElementById('focus-drilldowns');
+      var drilldownsList = document.getElementById('focus-drilldowns-list');
+      var payloadSection = document.getElementById('focus-payload');
+      var payloadRole = document.getElementById('focus-payload-role');
+      var payloadType = document.getElementById('focus-payload-type');
+      var payloadSummary = document.getElementById('focus-payload-summary');
+      var payloadStatus = document.getElementById('focus-payload-status');
+      var payloadBody = document.getElementById('focus-payload-body');
       var moveBtn = document.getElementById('btn-focus-move');
       var activeIds = [];
       var hoveredRelationship = null;
@@ -3131,7 +3337,231 @@
         });
         evidence.hidden = false;
       }
+      function explanationFor(id) {
+        return Archify.explanations && typeof Archify.explanations.node === 'function' ? Archify.explanations.node(id) : null;
+      }
+      function payloadFor(edgeId) {
+        return Archify.payloads && typeof Archify.payloads.edge === 'function' ? Archify.payloads.edge(edgeId) : null;
+      }
+      /* Flatten a payload document into leaf fields keyed by a stable path.
+         Object keys are sorted so before/after line up regardless of authored
+         order; arrays keep their index so reordering shows as a change. */
+      function flattenPayload(value, path, out) {
+        if (value && typeof value === 'object') {
+          var keys = Array.isArray(value)
+            ? value.map(function (_, index) { return index; })
+            : Object.keys(value).sort();
+          if (!keys.length) { out.push({ path: path || '$', value: Array.isArray(value) ? '[]' : '{}' }); return out; }
+          keys.forEach(function (key) {
+            var segment = Array.isArray(value) ? '[' + key + ']' : (path ? '.' : '') + key;
+            flattenPayload(value[key], path + segment, out);
+          });
+          return out;
+        }
+        out.push({ path: path || '$', value: payloadLeafText(value) });
+        return out;
+      }
+      function payloadLeafText(value) {
+        if (value === null) return 'null';
+        if (value === undefined) return 'undefined';
+        if (typeof value === 'string') return JSON.stringify(value);
+        return String(value);
+      }
+      function diffPayloadFields(before, after) {
+        var left = {};
+        var right = {};
+        var order = [];
+        flattenPayload(before, '', []).forEach(function (field) { left[field.path] = field.value; order.push(field.path); });
+        flattenPayload(after, '', []).forEach(function (field) {
+          right[field.path] = field.value;
+          if (!Object.prototype.hasOwnProperty.call(left, field.path)) order.push(field.path);
+        });
+        return order.map(function (path) {
+          var hasLeft = Object.prototype.hasOwnProperty.call(left, path);
+          var hasRight = Object.prototype.hasOwnProperty.call(right, path);
+          if (hasLeft && !hasRight) return { path: path, state: 'removed', before: left[path] };
+          if (!hasLeft && hasRight) return { path: path, state: 'added', after: right[path] };
+          if (left[path] !== right[path]) return { path: path, state: 'modified', before: left[path], after: right[path] };
+          return { path: path, state: 'unchanged', after: right[path] };
+        });
+      }
+      function payloadFieldRow(field) {
+        var row = document.createElement('div');
+        row.className = 'semantic-passport-payload-field';
+        row.setAttribute('data-diff', field.state);
+        var sign = document.createElement('span');
+        sign.className = 'semantic-passport-payload-sign';
+        sign.setAttribute('aria-hidden', 'true');
+        sign.textContent = field.state === 'added' ? '+' : field.state === 'removed' ? '-' : field.state === 'modified' ? '~' : '';
+        var path = document.createElement('code');
+        path.className = 'semantic-passport-payload-path';
+        path.textContent = field.path;
+        var value = document.createElement('span');
+        value.className = 'semantic-passport-payload-value';
+        if (field.state === 'modified') {
+          var oldValue = document.createElement('del');
+          oldValue.textContent = field.before;
+          var newValue = document.createElement('ins');
+          newValue.textContent = field.after;
+          value.appendChild(oldValue);
+          value.appendChild(document.createTextNode(' \u2192 '));
+          value.appendChild(newValue);
+        } else {
+          value.textContent = field.state === 'removed' ? field.before : field.after;
+        }
+        row.setAttribute('aria-label', viewerText('viewer.passport.payload.field.' + field.state, {
+          path: field.path,
+          before: field.before == null ? '' : field.before,
+          after: field.after == null ? '' : field.after
+        }));
+        row.appendChild(sign);
+        row.appendChild(path);
+        row.appendChild(value);
+        return row;
+      }
+      function clearPayload() {
+        if (!payloadSection) return;
+        payloadSection.hidden = true;
+        payloadSection.removeAttribute('data-payload-mode');
+        payloadRole.hidden = true;
+        payloadRole.textContent = '';
+        payloadType.hidden = true;
+        payloadType.textContent = '';
+        payloadSummary.hidden = true;
+        payloadSummary.textContent = '';
+        payloadStatus.hidden = true;
+        payloadStatus.textContent = '';
+        payloadBody.textContent = '';
+      }
+      function renderPayload(record) {
+        clearPayload();
+        if (!payloadSection || !record || !record.id) return false;
+        var payload = payloadFor(record.id);
+        if (!payload) return false;
+        var hasBefore = Object.prototype.hasOwnProperty.call(payload, 'before');
+        var hasAfter = Object.prototype.hasOwnProperty.call(payload, 'after');
+        var hasSample = Object.prototype.hasOwnProperty.call(payload, 'sample');
+        var role = payload.role === 'response' || payload.role === 'request' || payload.role === 'flow' ? payload.role : null;
+        if (role) {
+          payloadRole.textContent = viewerText('viewer.passport.payload.role.' + role);
+          payloadRole.hidden = false;
+        }
+        if (typeof payload.contentType === 'string' && payload.contentType.trim()) {
+          payloadType.textContent = payload.contentType.trim();
+          payloadType.hidden = false;
+        }
+        if (typeof payload.summary === 'string' && payload.summary.trim()) {
+          payloadSummary.textContent = payload.summary.trim();
+          payloadSummary.hidden = false;
+        }
+        var mode;
+        if (hasBefore && hasAfter) {
+          mode = 'diff';
+          var fields = diffPayloadFields(payload.before, payload.after);
+          var counts = { added: 0, removed: 0, modified: 0, unchanged: 0 };
+          var unchanged = [];
+          fields.forEach(function (field) {
+            counts[field.state] += 1;
+            if (field.state === 'unchanged') unchanged.push(field);
+            else payloadBody.appendChild(payloadFieldRow(field));
+          });
+          if (unchanged.length) {
+            var fold = document.createElement('details');
+            fold.className = 'semantic-passport-payload-unchanged';
+            var foldLabel = document.createElement('summary');
+            foldLabel.textContent = viewerText('viewer.passport.payload.unchanged', { count: unchanged.length });
+            fold.appendChild(foldLabel);
+            unchanged.forEach(function (field) { fold.appendChild(payloadFieldRow(field)); });
+            payloadBody.appendChild(fold);
+          }
+          payloadStatus.textContent = viewerText('viewer.passport.payload.diff', counts);
+          payloadStatus.hidden = false;
+        } else if (hasAfter || hasSample || hasBefore) {
+          mode = hasSample ? 'sample' : hasAfter ? 'after' : 'before';
+          var document_ = hasSample ? payload.sample : hasAfter ? payload.after : payload.before;
+          flattenPayload(document_, '', []).forEach(function (field) {
+            payloadBody.appendChild(payloadFieldRow({ path: field.path, state: 'unchanged', after: field.value }));
+          });
+          payloadStatus.textContent = viewerText('viewer.passport.payload.' + mode);
+          payloadStatus.hidden = false;
+        } else {
+          mode = 'summary';
+        }
+        payloadSection.setAttribute('data-payload-mode', mode);
+        payloadSection.hidden = false;
+        placeRelationshipLens();
+        return true;
+      }
+      function compactPassportViewport() {
+        return window.innerWidth <= 720 && window.innerHeight <= 480;
+      }
+      function compactPassportHeight() {
+        var toolbar = document.querySelector('.toolbar');
+        var top = Math.max(8, toolbar ? toolbar.getBoundingClientRect().bottom + 8 : 8);
+        chip.style.setProperty('--passport-viewport-top', top + 'px');
+        return Math.max(0, window.innerHeight - top - 8);
+      }
+      function closeExplanation(options) {
+        options = options || {};
+        if (!explanationFace) return false;
+        var wasOpen = chip.getAttribute('data-explaining') === 'true';
+        chip.removeAttribute('data-explaining');
+        chip.style.height = '';
+        explanationBaseHeight = 0;
+        explanationFace.hidden = true;
+        if (wasOpen) placeRelationshipLens();
+        if (wasOpen && options.restoreFocus !== false && explainBtn && !explainBtn.hidden) {
+          try { explainBtn.focus({ preventScroll: true }); } catch (_) { try { explainBtn.focus(); } catch (_) {} }
+          if (compactPassportViewport()) {
+            var controlRect = explainBtn.getBoundingClientRect();
+            var panelRect = chip.getBoundingClientRect();
+            if (controlRect.bottom > panelRect.bottom) chip.scrollTop += controlRect.bottom - panelRect.bottom;
+            else if (controlRect.top < panelRect.top) chip.scrollTop -= panelRect.top - controlRect.top;
+          }
+        }
+        return wasOpen;
+      }
+      function fitExplanation() {
+        if (chip.getAttribute('data-explaining') !== 'true') return;
+        var rect = container.getBoundingClientRect();
+        var padding = window.innerWidth <= 720 ? 8 : 16;
+        var available = Math.max(0, Math.min(rect.bottom - padding, window.innerHeight - padding)
+          - Math.max(rect.top + padding, padding));
+        if (compactPassportViewport()) available = compactPassportHeight();
+        var needed = explanationFace.scrollHeight - explanationBody.clientHeight + explanationBody.scrollHeight + 2;
+        chip.style.height = Math.ceil(Math.min(available, Math.max(explanationBaseHeight, needed))) + 'px';
+      }
+      function openExplanation() {
+        if (!explanationFace || chip.hidden || activeIds.length !== 1) return false;
+        var text = explanationFor(activeIds[0]);
+        if (!text) return false;
+        var title = label.textContent;
+        explanationTitle.textContent = title;
+        while (explanationBody.firstChild) explanationBody.removeChild(explanationBody.firstChild);
+        text.split(/\n\s*\n/).forEach(function (paragraph) {
+          var trimmed = paragraph.trim();
+          if (!trimmed) return;
+          var p = document.createElement('p');
+          p.textContent = trimmed;
+          explanationBody.appendChild(p);
+        });
+        explanationBaseHeight = chip.offsetHeight;
+        explanationFace.hidden = false;
+        chip.setAttribute('data-explaining', 'true');
+        explanationBody.scrollTop = 0;
+        chip.scrollTop = 0;
+        fitExplanation();
+        placeRelationshipLens();
+        if (explanationBack) { try { explanationBack.focus({ preventScroll: true }); } catch (_) { try { explanationBack.focus(); } catch (_) {} } }
+        return true;
+      }
+      function toggleExplanation() {
+        return chip.getAttribute('data-explaining') === 'true' ? !closeExplanation() : openExplanation();
+      }
       function renderPassport(id, node) {
+        closeExplanation({ restoreFocus: false });
+        clearPayload();
+        if (explainBtn) explainBtn.hidden = !explanationFor(id);
         setPassportValue(detail, node.getAttribute('data-node-sublabel'));
         setPassportValue(kind, viewerKindLabel(node.getAttribute('data-node-kind') || 'node'));
         setPassportValue(context, node.getAttribute('data-node-context'));
@@ -3139,8 +3569,154 @@
         setPassportValue(document.getElementById('focus-brand'), node.getAttribute('data-node-brand'));
         semanticId.textContent = id;
         semanticId.hidden = false;
+        renderDrilldowns(node);
         renderSourceEvidence(id);
       }
+      /**
+       * 仅允许同目录文件名.html（可选 ?query / #fragment）。
+       * 与 schema relativeHtmlHref / isSiblingHtmlHref 对齐：拒绝协议、/、..，防跳出产物目录。
+       */
+      function isSafeRelativeHtmlHref(value) {
+        if (typeof value !== 'string') return false;
+        var href = value.trim();
+        if (!href || href.length > 512) return false;
+        return /^[A-Za-z0-9][A-Za-z0-9._-]*\.html(?:\?[A-Za-z0-9._~/=&%+!?$-]*)?(?:#[A-Za-z0-9._~/=&%+!?$-]*)?$/.test(href);
+      }
+      function currentPageHref() {
+        var parts = (location.pathname || '').split('/');
+        var filename = parts[parts.length - 1] || '';
+        return withReaderContext(filename);
+      }
+      /**
+       * 跳子图时带上 ?from=当前页，子图无 meta.parentHref 时仍可返回。
+       */
+      function withReaderContext(targetHref) {
+        if (!isSafeRelativeHtmlHref(targetHref)) return null;
+        var hashIndex = targetHref.indexOf('#');
+        var hash = hashIndex >= 0 ? targetHref.slice(hashIndex) : '';
+        var target = hashIndex >= 0 ? targetHref.slice(0, hashIndex) : targetHref;
+        var queryIndex = target.indexOf('?');
+        var filename = queryIndex >= 0 ? target.slice(0, queryIndex) : target;
+        var params = new URLSearchParams(queryIndex >= 0 ? target.slice(queryIndex + 1) : '');
+        var current = new URLSearchParams(location.search);
+        ['theme', 'embed', 'present'].forEach(function (key) {
+          if (!params.has(key) && current.has(key)) params.set(key, current.get(key));
+        });
+        var query = params.toString();
+        return filename + (query ? '?' + query : '') + hash;
+      }
+      function hrefWithFrom(targetHref) {
+        var next = withReaderContext(targetHref);
+        if (!next) return null;
+        var from = currentPageHref();
+        if (!from || !isSafeRelativeHtmlHref(from)) return next;
+        var hashIndex = next.indexOf('#');
+        var hash = hashIndex >= 0 ? next.slice(hashIndex) : '';
+        var target = hashIndex >= 0 ? next.slice(0, hashIndex) : next;
+        var queryIndex = target.indexOf('?');
+        var filename = queryIndex >= 0 ? target.slice(0, queryIndex) : target;
+        var params = new URLSearchParams(queryIndex >= 0 ? target.slice(queryIndex + 1) : '');
+        params.set('from', from);
+        return filename + '?' + params.toString() + hash;
+      }
+      function resolveParentHref() {
+        try {
+          var from = new URLSearchParams(location.search).get('from');
+          if (from && isSafeRelativeHtmlHref(from)) return from.trim();
+        } catch (_) {}
+        var authored = svg.getAttribute('data-parent-href');
+        if (authored && isSafeRelativeHtmlHref(authored)) return authored.trim();
+        return null;
+      }
+      function navigateToRelativeHtml(href) {
+        var next = hrefWithFrom(href);
+        if (!next) return false;
+        location.assign(next);
+        return true;
+      }
+      function navigateToParent() {
+        var parent = resolveParentHref();
+        if (!parent) return false;
+        location.assign(withReaderContext(parent));
+        return true;
+      }
+      function syncParentBackControls() {
+        var parent = resolveParentHref();
+        if (parentBackBar) parentBackBar.hidden = !parent;
+        if (parentBackBtn) {
+          if (parent) parentBackBtn.setAttribute('data-parent-href', parent);
+          else parentBackBtn.removeAttribute('data-parent-href');
+        }
+      }
+      /**
+       * 渲染时 <a href> 是裸文件名；打开页后再补 ?from=，子图无 parentHref 也能回。
+       * 只改 data-archify-drilldown，不动 Passport / 证据链接。
+       */
+      function rewriteDrilldownAnchors() {
+        Array.prototype.forEach.call(svg.querySelectorAll('a[data-archify-drilldown]'), function (anchor) {
+          var authored = anchor.getAttribute('href');
+          anchor.setAttribute('data-archify-authored-href', authored);
+          var next = hrefWithFrom(authored);
+          if (next) anchor.setAttribute('href', next);
+        });
+      }
+      function parseNodeDrilldowns(node) {
+        if (!node) return [];
+        var raw = node.getAttribute('data-node-drilldowns');
+        if (!raw) return [];
+        try {
+          var list = JSON.parse(raw);
+          if (!Array.isArray(list)) return [];
+          return list.filter(function (entry) {
+            return entry
+              && typeof entry === 'object'
+              && isSafeRelativeHtmlHref(entry.href)
+              && entry.label
+              && String(entry.label).trim();
+          }).map(function (entry) {
+            return {
+              href: String(entry.href).trim(),
+              label: String(entry.label).trim(),
+              diagram_type: entry.diagram_type ? String(entry.diagram_type).trim() : ''
+            };
+          });
+        } catch (_) {
+          return [];
+        }
+      }
+      function openPrimaryDrilldown(node) {
+        var targets = parseNodeDrilldowns(node);
+        if (!targets.length) return false;
+        return navigateToRelativeHtml(targets[0].href);
+      }
+
+      function renderDrilldowns(node) {
+        if (!drilldownsSection || !drilldownsList) return;
+        drilldownsList.textContent = '';
+        var targets = parseNodeDrilldowns(node);
+        if (!targets.length) {
+          drilldownsSection.hidden = true;
+          return;
+        }
+        targets.forEach(function (target, index) {
+          var link = document.createElement('a');
+          link.className = 'semantic-passport-drilldown';
+          link.href = hrefWithFrom(target.href) || target.href;
+          link.setAttribute('data-drilldown-index', String(index));
+          link.setAttribute('aria-label', viewerText('viewer.passport.drilldowns.open', { label: target.label }));
+          var title = document.createElement('span');
+          title.textContent = target.label;
+          link.appendChild(title);
+          if (target.diagram_type) {
+            var type = document.createElement('small');
+            type.textContent = target.diagram_type;
+            link.appendChild(type);
+          }
+          drilldownsList.appendChild(link);
+        });
+        drilldownsSection.hidden = false;
+      }
+
       function relationshipsFor(id, byId) {
         var seen = {};
         var relationships = [];
@@ -3455,6 +4031,7 @@
           pinnedRelationship = null;
           pinnedRelationshipKey = null;
           svg.removeAttribute('data-relationship-pin-active');
+          clearPayload();
         }
         chip.removeAttribute('data-relationship-previewing');
         edges().forEach(function (edge) { edge.removeAttribute('data-relationship-preview'); });
@@ -3569,6 +4146,7 @@
           label: record.label
         });
         revealPinnedRelationship(record);
+        renderPayload(record);
         if (options.updateUrl !== false && record.id) {
           try { history.replaceState(null, '', location.pathname + location.search + '#relation=' + encodeURIComponent(record.id)); } catch (_) {}
         }
@@ -3599,6 +4177,7 @@
           target.setAttribute('data-relationship-from', record.from);
           target.setAttribute('data-relationship-to', record.to);
           if (record.id) target.setAttribute('data-relationship-id', record.id);
+          if (record.id && payloadFor(record.id)) target.setAttribute('data-relationship-payload', '');
           target.setAttribute('role', 'button');
           target.setAttribute('tabindex', index === 0 ? '0' : '-1');
           target.setAttribute('aria-pressed', 'false');
@@ -3670,6 +4249,7 @@
           inspectRelationship(target.getAttribute('data-relationship-key'));
         });
         relationshipHitOverlay.addEventListener('keydown', function (event) {
+          if (event.isComposing || event.keyCode === 229) return;
           var target = event.target.closest('[data-relationship-hit-key]');
           if (!target) return;
           if (event.key === 'Escape' && pinnedRelationshipKey) {
@@ -3915,11 +4495,17 @@
           lensFrame = 0;
         }
         if (chip.hidden || activeIds.length !== 1) return;
+        if (compactPassportViewport()) compactPassportHeight();
+        else {
+          chip.style.removeProperty('--passport-viewport-top');
+          chip.scrollTop = 0;
+        }
         var node = svg.querySelector('[data-node-id="' + activeIds[0] + '"]');
         if (!node) return;
         var containerRect = container.getBoundingClientRect();
         var nodeRect = node.getBoundingClientRect();
         if (containerRect.bottom <= 0 || containerRect.top >= window.innerHeight) return;
+        fitExplanation();
         var padding = window.innerWidth <= 720 ? 8 : 16;
         var visibleTop = Math.max(padding, -containerRect.top + padding);
         var visibleBottom = Math.min(containerRect.height - padding, window.innerHeight - containerRect.top - padding);
@@ -4028,6 +4614,8 @@
           node.setAttribute('aria-pressed', 'false');
         });
         edges().forEach(function (edge) { edge.removeAttribute('data-focus-match'); });
+        closeExplanation({ restoreFocus: false });
+        if (explainBtn) explainBtn.hidden = true;
         chip.hidden = true;
         label.textContent = '';
         detail.textContent = '';
@@ -4172,6 +4760,18 @@
         if (container.getAttribute('data-just-panned') === 'true') return;
         var node = event.target.closest('[data-node-id]');
         if (node) {
+          // Ctrl/Cmd+单击：跳过 focus，直接打开 Passport 列表第一项子图
+          if ((event.ctrlKey || event.metaKey) && openPrimaryDrilldown(node)) {
+            event.preventDefault();
+            return;
+          }
+          // Alt+单击：即使节点包了原生 <a> 也不跳，只 focus（审稿：探路仍要能选中）
+          if (event.altKey) {
+            event.preventDefault();
+          } else if (event.target.closest('a[data-archify-drilldown]')) {
+            // 单目标：交给浏览器跟 <a>，不再 set(id) 以免抢导航
+            return;
+          }
           var id = node.getAttribute('data-node-id');
           set(id);
           if (activeIds.indexOf(id) !== -1 && Archify.view && typeof Archify.view.reveal === 'function') {
@@ -4180,6 +4780,16 @@
         }
         else if (activeIds.length) clear();
       });
+      // 双击同样默认打开排在最上面的子图（与 Ctrl+单击一致）
+      svg.addEventListener('dblclick', function (event) {
+        if (container.getAttribute('data-just-panned') === 'true') return;
+        var node = event.target.closest('[data-node-id]');
+        if (!node) return;
+        if (openPrimaryDrilldown(node)) {
+          event.preventDefault();
+        }
+      });
+
       svg.addEventListener('keydown', function (event) {
         var node = event.target.closest('[data-node-id]');
         if (!node || (event.key !== 'Enter' && event.key !== ' ')) return;
@@ -4203,6 +4813,13 @@
       moveBtn.addEventListener('keydown', moveLensWithKeyboard);
       clearBtn.addEventListener('click', function () { clear({ restoreFocus: true }); });
       copyBtn.addEventListener('click', copyFocusLink);
+      if (explainBtn) explainBtn.addEventListener('click', function (event) { event.stopPropagation(); toggleExplanation(); });
+      if (explanationBack) {
+        explanationBack.addEventListener('click', function (event) { event.stopPropagation(); closeExplanation(); });
+      }
+      if (parentBackBtn) parentBackBtn.addEventListener('click', navigateToParent);
+      rewriteDrilldownAnchors();
+      syncParentBackControls();
       upstreamBtn.addEventListener('click', function () { applyReachability('upstream'); });
       downstreamBtn.addEventListener('click', function () { applyReachability('downstream'); });
       relationsBtn.addEventListener('click', function () {
@@ -4285,9 +4902,10 @@
         var target = event.target;
         if (chip.hidden || !target || typeof target.closest !== 'function' || chip.contains(target)) return;
         if (container.getAttribute('data-just-panned') === 'true') return;
-        // Export consumes the active semantic snapshot; its controls are not
-        // an outside selection. Genuine outside activation still clears it.
-        if (target.closest('[data-node-id], [data-relationship-hit-key], .overview-map, #btn-export, #export-menu')) return;
+        // Export consumes the active semantic snapshot and the diagram nav
+        // operates on it; neither is an outside selection. Genuine outside
+        // activation still clears it.
+        if (target.closest('[data-node-id], [data-relationship-hit-key], .overview-map, .diagram-nav, #btn-export, #export-menu')) return;
         clear();
       }, true);
       window.addEventListener('scroll', requestLensPlacement, { passive: true });
@@ -4344,6 +4962,8 @@
         setMany: setMany,
         clear: clear,
         copyLink: copyFocusLink,
+        explain: toggleExplanation,
+        explaining: function () { return chip.getAttribute('data-explaining') === 'true'; },
         reach: applyReachability,
         clearReach: clearReachability,
         reachabilitySnapshot: reachabilitySnapshot,
@@ -4646,6 +5266,7 @@
       var viewBox = svg && svg.viewBox && svg.viewBox.baseVal;
       var ratio = viewBox && viewBox.height > 0 ? viewBox.width / viewBox.height : 0;
       var readerFit = svg && svg.getAttribute('data-reader-fit');
+      var fitCards = svg && svg.hasAttribute('data-reader-fit-cards');
       var widthFirstReading = readerFit === 'width-first';
       var automaticSequence = widthFirstReading && svg.hasAttribute('data-sequence-column-fit');
       var readingScroll = widthFirstReading;
@@ -4671,8 +5292,7 @@
         : MIN_PROJECTED_NODE_TEXT_PX;
       var declaredPrimaryText = svg ? parseFloat(svg.getAttribute('data-reader-primary-text') || '') : null;
       var SAFE_BOTTOM_GAP = 12;
-      // Wide viewports move summary cards beside the diagram, so the height
-      // budget belongs to the diagram and spare width holds the notes.
+      // The optional right rail uses spare width for notes.
       var RAIL_MIN_VIEWPORT = 1280;
       var RAIL_WIDTH = 288;
       var RAIL_GAP = 20;
@@ -4680,6 +5300,7 @@
       // otherwise it starts collapsed and the reader can still open it.
       var RAIL_COMFORT_PRIMARY_PX = 12;
       var railPanel = shell && shell.querySelector('.reader-rail');
+      var feedback = document.querySelector('.page-feedback');
       var railReveal = document.getElementById('rail-reveal');
       var railCollapse = document.getElementById('rail-collapse');
       var railPlacement = document.getElementById('rail-placement');
@@ -4864,10 +5485,14 @@
       function hasCards() {
         return Boolean((cards && cards.children.length && !cards.hidden) || (outline && !outline.hidden));
       }
-      // Bottom notes and index are reading material below the fold: the first
-      // screen belongs to the interactive diagram and its controls.
+      function fitBottomCards() {
+        return fitCards && html.getAttribute('data-reader-rail') === 'bottom' && visible(cards);
+      }
+      // The diagram can pass containment on its own when bottom notes or the
+      // page colophon sit below the fold. First-screen card fitting is best effort.
       function belowFold() {
-        return html.getAttribute('data-reader-rail') === 'bottom' ? outerHeight(railPanel) : 0;
+        return (html.getAttribute('data-reader-rail') === 'bottom' ? outerHeight(railPanel) : 0) +
+          outerHeight(feedback);
       }
       // A docked rail may run past a short diagram down to the viewport floor,
       // so the index uses that space instead of scrolling inside the diagram's
@@ -4901,17 +5526,16 @@
         html.style.setProperty('--archify-reader-width', Math.max(rounded, shellFloor) + 'px');
         var railShare = html.getAttribute('data-reader-rail') === 'true' ? RAIL_WIDTH + RAIL_GAP : 0;
         var diagramWidth = Math.max(1, rounded - railShare - chromeMetrics().diagramX);
-        // Content fitting and automatic enlargement never reduce the outer
-        // reader region. The SVG alone takes the narrower reading width.
+        // The SVG takes the narrower reading width. With first-screen cards,
+        // let the stage follow that SVG's height and leave room for the notes.
         var automaticWidthCap = measuredHeightFit && viewBox && viewBox.width > 0
           ? viewBox.width * MAX_AUTOMATIC_SCALE : 0;
-        if (automaticWidthCap && diagramWidth > automaticWidthCap) {
-          diagramWidth = automaticWidthCap;
+        var capped = automaticWidthCap > 0 && diagramWidth > automaticWidthCap;
+        if (capped) diagramWidth = automaticWidthCap;
+        if (capped && !fitBottomCards()) {
           html.style.setProperty('--archify-diagram-min-height', automaticAreaHeight + 'px');
           html.setAttribute('data-reader-area', 'true');
         } else {
-          // Ordinary automatic diagrams retain their existing document flow.
-          // Settling can also stop binding the cap without a new measure.
           html.style.removeProperty('--archify-diagram-min-height');
           html.removeAttribute('data-reader-area');
         }
@@ -5002,7 +5626,13 @@
         setRail(mode);
         chrome = chromeMetrics();
         if (docked) minWidth = Math.min(maxWidth, minWidth + railExtra);
-        var stackedBelow = mode === 'bottom' ? 0 : docked ? 0 : outerHeight(cards);
+        // Keep the index outside the height budget. If cards need more room
+        // than the readable width permits, they can continue below the fold.
+        var stackedBelow = mode === 'bottom' || docked ? 0 : outerHeight(cards);
+        if (fitBottomCards()) {
+          minWidth = Math.max(minWidth, Math.min(maxWidth, readableWidth));
+          stackedBelow = outerHeight(cards) + number(window.getComputedStyle(railPanel).marginTop);
+        }
         var fixedHeight = chrome.bodyY + chrome.diagramY + SAFE_BOTTOM_GAP +
           outerHeight(header) + stackedBelow;
         var availableSvgHeight = Math.max(1, window.innerHeight - fixedHeight);
@@ -5010,7 +5640,11 @@
         // Compact automatic sequences fit the first screen without shrinking
         // their authored text. Longer sequences retain reading width and page
         // scroll; other width-first families keep their existing strategy.
-        var sequenceFits = automaticSequence && Math.min(desiredWidth, maxWidth) >=
+        // Body and stage padding already bound the actual viewport. The
+        // optional bottom gap may yield to the source-text floor; otherwise
+        // a late header reflow can select an enlarged, scrolling diagram
+        // even though its original size still fits the screen.
+        var sequenceFits = automaticSequence && Math.min(desiredWidth + SAFE_BOTTOM_GAP * ratio, maxWidth) >=
           readableWidth + (docked ? railExtra : 0);
         readingScroll = widthFirstReading && !sequenceFits;
         if (readingScroll) desiredWidth = maxWidth;
@@ -5096,6 +5730,7 @@
         chooseRail(RAIL_PLACEMENT_KEY, toBottom ? 'bottom' : 'right');
       });
       document.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape' && html.getAttribute('data-reader-rail') === 'overlay') collapseRail();
       });
       document.addEventListener('pointerdown', function (event) {
@@ -5269,6 +5904,53 @@
         if (!lift) return rect;
         return { x: rect.x, y: rect.y + lift, left: rect.left, right: rect.right, top: rect.top + lift, bottom: rect.bottom + lift, width: rect.width, height: rect.height };
       }
+      function segmentReachesDock(start, end, rect, margin) {
+        var entry = 0;
+        var exit = 1;
+        var limits = [[rect.left, rect.right], [rect.top, rect.bottom]];
+        for (var axis = 0; axis < 2; axis += 1) {
+          var lo = limits[axis][0] - margin;
+          var hi = limits[axis][1] + margin;
+          var change = end[axis] - start[axis];
+          if (!change) {
+            if (start[axis] < lo || start[axis] > hi) return false;
+            continue;
+          }
+          var a = (lo - start[axis]) / change;
+          var b = (hi - start[axis]) / change;
+          entry = Math.max(entry, Math.min(a, b));
+          exit = Math.min(exit, Math.max(a, b));
+          if (entry > exit) return false;
+        }
+        return true;
+      }
+      function coversArchitecture(dock, amount) {
+        if (window.scrollY > 1 || (svg.dataset.diagramType !== 'architecture' && svg.dataset.readerPrimaryText !== '14')) return false;
+        var lifted = { left: dock.left, right: dock.right, top: dock.top - amount, bottom: dock.bottom - amount };
+        if (!intersectionArea(lifted, protectedStageRect())) return false;
+        var content = svg.querySelectorAll('g[data-node-id], g[data-edge-from] > rect, [data-boundary-label]');
+        if (Array.from(content).some(function (element) { return intersectionArea(lifted, element.getBoundingClientRect()) > 0; })) return true;
+        return Array.from(svg.querySelectorAll('path[data-composition-points]')).some(function (edge) {
+          var matrix = edge.getScreenCTM();
+          if (!matrix) return false;
+          var scale = Math.max(Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d));
+          var stroke = Number(edge.getAttribute('stroke-width')) || 1.5;
+          var pad = Math.max(8, stroke / 2) * scale;
+          var points = edge.dataset.compositionPoints.split(';').map(function (point) {
+            var coords = point.split(',').map(Number);
+            return [matrix.a * coords[0] + matrix.c * coords[1] + matrix.e, matrix.b * coords[0] + matrix.d * coords[1] + matrix.f];
+          });
+          return points.slice(1).some(function (end, index) {
+            var start = points[index];
+            // On short approaches a wide arrowhead can extend past the
+            // last corner. Include that overhang as well as the stroke.
+            var margin = index === points.length - 2 && edge.hasAttribute('marker-end')
+              ? Math.max(pad, 3.5 * stroke * scale, 9 * stroke * scale - Math.hypot(end[0] - start[0], end[1] - start[1]))
+              : pad;
+            return segmentReachesDock(start, end, lifted, margin);
+          });
+        });
+      }
       function updateLift() {
         liftFrame = 0;
         var next = 0;
@@ -5276,6 +5958,7 @@
           var rest = restingNavRect();
           var box = container.getBoundingClientRect();
           next = Math.round(Math.max(0, Math.min(rest.bottom - (window.innerHeight - 16), rest.top - box.top - 16)));
+          if (next && coversArchitecture(rest, next)) next = 0;
         }
         if (next === lift) return;
         lift = next;
@@ -5532,6 +6215,8 @@
       var autoScrollUntil = 0;
       var originalFlowHeight = container.style.getPropertyValue('height');
       var originalFlowHeightPriority = container.style.getPropertyPriority('height');
+      var originalFlowAlignment = container.style.getPropertyValue('align-items');
+      var originalFlowAlignmentPriority = container.style.getPropertyPriority('align-items');
       var compactPageFlow = false;
 
       var viewBox = svg.viewBox && svg.viewBox.baseVal;
@@ -5680,10 +6365,16 @@
             .reduce(function (total, key) { return total + (parseFloat(style[key]) || 0); }, 0);
           var flowHeight = Math.ceil(height * camera.scale + Math.max(0, camera.y) + chrome) + 'px';
           if (container.style.getPropertyValue('height') !== flowHeight) container.style.setProperty('height', flowHeight);
+          // The SVG keeps its unscaled layout box while the container is
+          // compacted. Centering that box would push the drawing above the
+          // frame, so pin its top until the ordinary flow is restored.
+          if (container.style.getPropertyValue('align-items') !== 'flex-start') container.style.setProperty('align-items', 'flex-start');
           compactPageFlow = true;
         } else if (compactPageFlow) {
           if (originalFlowHeight) container.style.setProperty('height', originalFlowHeight, originalFlowHeightPriority);
           else container.style.removeProperty('height');
+          if (originalFlowAlignment) container.style.setProperty('align-items', originalFlowAlignment, originalFlowAlignmentPriority);
+          else container.style.removeProperty('align-items');
           compactPageFlow = false;
         }
       }
@@ -6686,6 +7377,7 @@
         if (node) focusNode(node.getAttribute('data-radar-node-id'));
       });
       surface.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {
           event.preventDefault();
           event.stopPropagation();
@@ -6714,6 +7406,7 @@
         sync();
       });
       document.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (!panelDrag || event.key !== 'Escape') return;
         finishPanelDrag({
           pointerId: panelDrag.pointerId,
@@ -6751,6 +7444,7 @@
         count: function () { return nodes.length; }
       };
     })();
+
 
     /* ============================================================
        Presentation Stage — a shareable, viewport-filling live view.
@@ -6941,10 +7635,13 @@
       function select(id) {
         var item = items.find(function (candidate) { return candidate.id === id; });
         if (!item) return false;
-        var routeSelection = context.kind === 'route-source' || context.kind === 'route-target';
-        if (routeSelection) {
-          if (!Archify.routeProbe || typeof Archify.routeProbe.choose !== 'function' || !Archify.routeProbe.choose(id)) return false;
-          if (Archify.routeProbe.active() === 'target' && Archify.view && typeof Archify.view.reveal === 'function') {
+        // The Node Index also calls select() while the Finder is closed.
+        // Only the live Route phase determines whether this picks an endpoint.
+        var routeProbe = Archify.routeProbe;
+        var routeMode = routeProbe && routeProbe.active();
+        if (routeMode === 'source' || routeMode === 'target') {
+          if (!routeProbe.choose(id)) return false;
+          if (routeProbe.active() === 'target' && Archify.view && typeof Archify.view.reveal === 'function') {
             Archify.view.reveal([id], { includeNeighbors: true, reason: 'route-pick' });
           }
           close({ restoreFocus: false });
@@ -7045,6 +7742,7 @@
       closeBtn.addEventListener('click', function () { close(); });
       input.addEventListener('input', function () { render(input.value); });
       input.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
         var buttons = resultButtons();
         if (event.key === 'ArrowDown' && buttons.length) {
@@ -7056,6 +7754,7 @@
         }
       });
       results.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
         var buttons = resultButtons();
         var index = buttons.indexOf(document.activeElement);
@@ -7071,6 +7770,7 @@
         }
       });
       panel.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key !== 'Escape') return;
         event.preventDefault();
         event.stopPropagation();
@@ -7279,6 +7979,18 @@
       }
       function edges() {
         return Array.prototype.slice.call(svg.querySelectorAll('[data-edge-from][data-edge-to]'));
+      }
+      // One relationship renders as several fragments that share one
+      // data-edge-key: its path plus its label group (and any other element
+      // the renderer emits for the same relationship). Route state belongs to
+      // the relationship, so it must reach every fragment, not just the one
+      // fragment shortestDirectedPath happens to return first.
+      function edgeFragments(edge) {
+        var key = edge.getAttribute('data-edge-key');
+        if (!key) return [edge];
+        return edges().filter(function (fragment) {
+          return fragment.getAttribute('data-edge-key') === key;
+        });
       }
       function nodesById() {
         var out = Object.create(null);
@@ -7746,9 +8458,14 @@
         activeEdges.forEach(function (edge, step) {
           var destination = step + 1;
           var state = destination < journeyIndex ? 'past' : (destination === journeyIndex ? 'current' : 'future');
-          edge.setAttribute('data-route-journey-state', state);
-          if (destination === journeyIndex) edge.setAttribute('data-route-journey-current', '');
-          else edge.removeAttribute('data-route-journey-current');
+          // Journey dimming keys off data-route-journey-state, so every
+          // fragment of the hop dims and glows with its path; otherwise a
+          // label would stay at full opacity while its path dims.
+          edgeFragments(edge).forEach(function (fragment) {
+            fragment.setAttribute('data-route-journey-state', state);
+            if (destination === journeyIndex) fragment.setAttribute('data-route-journey-current', '');
+            else fragment.removeAttribute('data-route-journey-current');
+          });
         });
         var buttons = journeyButtons();
         buttons.forEach(function (button, step) {
@@ -7972,9 +8689,15 @@
           if (step === result.nodes.length - 1) node.setAttribute('data-route-end', '');
         });
         result.edges.forEach(function (edge, step) {
-          edge.setAttribute('data-route-match', '');
-          edge.setAttribute('data-route-step', String(step));
-          edge.style.setProperty('--route-step', String(step));
+          // Mark every fragment of the hop, not just the path element:
+          // a traced route's own label groups must stay at full opacity
+          // with their paths instead of being dimmed to 0.11 with the
+          // non-route elements.
+          edgeFragments(edge).forEach(function (fragment) {
+            fragment.setAttribute('data-route-match', '');
+            fragment.setAttribute('data-route-step', String(step));
+            fragment.style.setProperty('--route-step', String(step));
+          });
         });
         svg.setAttribute('data-route-active', startId + '~' + endId);
         renderOverlay(result.edges);
@@ -8884,6 +9607,7 @@
         if (next !== null) { event.preventDefault(); buttons[next].focus(); }
       });
       panel.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key !== 'Escape') return;
         event.preventDefault();
         event.stopPropagation();
@@ -9045,6 +9769,7 @@
         execute(button.getAttribute('data-guide-action'));
       });
       panel.addEventListener('keydown', function (event) {
+        if (event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape' || event.key === '?') {
           event.preventDefault();
           event.stopPropagation();
@@ -9110,6 +9835,7 @@
        Ignored when focus is inside an input/textarea/contenteditable.
        ============================================================ */
     document.addEventListener('keydown', function (e) {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End')) return;
       if (e.defaultPrevented) return;
@@ -9175,6 +9901,9 @@
       } else if (e.key === 'Escape' && Archify.intentTrace.active()) {
         e.preventDefault();
         Archify.intentTrace.clear();
+      } else if (e.key === 'Escape' && Archify.focus.explaining()) {
+        e.preventDefault();
+        Archify.focus.explain();
       } else if (e.key === 'Escape' && Archify.focus.active()) {
         e.preventDefault();
         Archify.focus.clear({ restoreFocus: true });

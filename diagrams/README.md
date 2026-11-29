@@ -11,7 +11,7 @@ Figures in blog posts drawn with [Archify](https://github.com/tt-a1i/archify) (A
   node ~/.agents/skills/archify/bin/archify.mjs doctor
   ```
 
-  Set `ARCHIFY_HOME` when the skill lives elsewhere.
+  Set `ARCHIFY_HOME` when the skill lives elsewhere. To update Archify, rerun the same command, then rebuild every diagram (`node scripts/build-diagrams.mjs`) so that all figures share one runtime. If the build warns `i18n/translation-coverage`, the new version added viewer strings: add them to `diagrams/locales/ja.json`.
 - Chrome or Edge: Archify's browser check and `scripts/preview-diagrams.mjs` drive it headlessly (`CHROME_PATH` overrides the lookup for the preview).
 
 ## Files
@@ -19,7 +19,7 @@ Figures in blog posts drawn with [Archify](https://github.com/tt-a1i/archify) (A
 | Path | Contents |
 | --- | --- |
 | `diagrams/<slug>/<name>.<ja\|en>.json` | Sources (Archify JSON-IR). Every diagram needs both languages. |
-| `diagrams/locales/ja.json` | Japanese viewer UI catalog, injected as `meta.translations` (Archify's `examples/locales/ja.json` plus the 25 keys it lacked, translated for this site). |
+| `diagrams/locales/ja.json` | Japanese viewer UI catalog, injected as `meta.translations` (Archify's `examples/locales/ja.json` plus the 52 keys it lacked, translated for this site). |
 | `public/diagrams/<slug>/<name>.<locale>.embed.html` | Generated. Script-free figure shown in the article. |
 | `public/diagrams/<slug>/<name>.<locale>.html` | Generated. Full interactive viewer. |
 | `public/diagrams/_archify/` | Generated. Shared fonts/CSS/JS (content-hashed) and Archify's license notices. |
@@ -42,6 +42,11 @@ Commit the generated files (GitHub Actions does not run Archify) and never edit 
 
 `node scripts/build-diagrams.mjs` without arguments rebuilds everything and prunes outputs whose sources are gone.
 
+When it publishes a diagram, the build also adjusts two things in Archify's output:
+
+- **Japanese fonts.** Archify falls back to Chinese fonts (`PingFang SC`, `Microsoft YaHei`, …) for CJK text, which draws Japanese kanji with Chinese glyph shapes. The build inserts Japanese system fonts (Hiragino Sans, Yu Gothic UI, Yu Gothic, Meiryo, Noto Sans CJK JP; Hiragino Mincho, Yu Mincho for serif titles) in front of them in every font stack, so figures use the same Japanese fonts as the article text. It fails if a Chinese font is still listed ahead of every Japanese one, which means a new Archify version changed its stylesheet. The swap happens after Archify's browser check, which is still valid because the Japanese fonts draw kana and kanji no wider than the Chinese ones.
+- **No update banner.** Finalize runs with `--no-update-notice`, so Archify's "new version available" banner never reaches published pages. The build log still reports an available update.
+
 ## Sizing
 
 The article column is 720px wide, and the embed adds 8px of padding on each side.
@@ -61,4 +66,4 @@ Read the archify skill first (`~/.agents/skills/archify/SKILL.md`, then `referen
 - **Sequence.** Leave `meta.viewBox` out: Archify uses 560px for two or three participants and 920px for four or more, and a fixed viewBox has to be at least about 1.55 times as wide as it is tall to pass its viewport check. Put the first message of a segment at least 30px below the segment's `from`, and the last message of the previous segment at least 40px above it: closer than that, the segment title slides under the participant headers or disappears without a diagnostic. Space messages about 28px apart. Self-messages are not supported: describe the step in a `note` on a neighboring message, but keep anything the reader must see in a message, because notes render at about 7px. Mermaid `loop`/`alt`/`opt`/`par` blocks become labeled segments. A sequence with many participants (eight or more) gets too wide; a vertical call chain in `architecture`, with dashed return arrows, reads better. Use `emphasis` for the main call, `return` for replies, `dashed` for asynchronous messages, and `security` for authentication or approval.
 - **Architecture.** Place nodes with `pos`/`size` (about 150×56), main path top to bottom or left to right. A boundary is the padded box around its members, so keep every non-member outside it. Its bottom edge always sits about 20px below its lowest member, whatever `pad` says, so nested boundaries that share their lowest box share a bottom line. For nested boundaries, give the outer one a larger `pad` (about 48) and leave room at the top left so both labels show.
 - **Lifecycle.** The renderer places states itself, and a state machine with many states or long transition labels easily comes out wider than 1024px. Shorten the labels, draw it as `architecture` with the `start`/`waiting`/`stop` icons, or keep Mermaid.
-- **Workflow.** Use schema version 2: lanes are rows (an actor or a stage), columns go from 0 to 5, `mainPath` lists the happy path, and the `decision`, `success`, and `failure` icons mark branches and outcomes. The renderer always lays out all six columns, so the canvas is at least about 790px wide (a workflow usually breaks out of the column) and unused columns stay empty: spread the nodes across them. Node labels do not wrap; keep them short.
+- **Workflow.** Use schema version 2: lanes are rows (an actor or a stage), columns go from 0 to 5, `mainPath` lists the happy path, and the `decision`, `success`, and `failure` icons mark branches and outcomes. A workflow that uses all six columns is at least about 770px wide and breaks out of the column. Since Archify 3.3, the canvas shrinks to the columns in use when no route needs the space to their right: a workflow in columns 0–4 came out 670px wide. Node labels do not wrap; keep them short.
