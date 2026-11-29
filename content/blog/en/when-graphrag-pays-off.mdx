@@ -1,0 +1,371 @@
+---
+title: "When Is an Entity Graph Worth Building? GraphRAG's Three Generations, Foundry IQ, and the Documents and Questions That Justify a Graph"
+date: "2026-11-29"
+description: "At Ignite 2026, Foundry IQ gained knowledge graphs (entities and topics). GraphRAG has moved from a first generation that reads every document with an LLM to extract entities, through LazyGraphRAG, to GraphRAG Zero, which builds its graph from embeddings alone. Building a graph means computing part of the answers to anticipated questions in advance; like a materialized view in a database, it pays for itself only when it matches the query workload and is reused often. Comparing the research and the evaluations, an entity graph pays off for questions whose answer depends on a complete set of typed facts and for questions that look for connections the retrieved text does not point to, over collections in which facts about the same entities are scattered across many documents. For questions about themes, what helps is how the corpus is partitioned rather than the entities, and questions answered by a single passage need no graph."
+tags: ["GraphRAG", "RAG", "Knowledge Graph", "Foundry IQ", "Azure AI Search", "LLM", "Paper Reading"]
+---
+
+## Introduction: whose questions is a graph built for?
+
+On November 17, 2026, timed to Microsoft Ignite 2026, knowledge graphs in Foundry IQ (Azure AI Search) entered public preview ([Castro 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/foundry-iq-introducing-knowledge-graphs-engineered-for-agents/4572683)). There are two features: *entities*, which extract typed entities and relationships from documents, and *topics*, which organize a collection into a hierarchy of themes. Around the same time, Microsoft Research published a retrospective on its GraphRAG research and announced that the latest version, GraphRAG Zero, is now available in Foundry IQ ([Microsoft Research 2026](https://www.microsoft.com/en-us/research/story/the-evolution-of-graphrag-advancing-systems-and-evaluation-together/)).
+
+Reading these, I understood GraphRAG as three generations:
+
+- The first-generation GraphRAG (2024) has an LLM read every document, extract entities and their relationships, and build a graph whose nodes are entities. It partitions the graph into a hierarchy of clusters (communities), summarizes them in advance, and answers questions from this hierarchy.
+- LazyGraphRAG (November 2024) responded to the high cost of building the first-generation graph. It builds its graph with lightweight natural language processing (NLP), such as noun-phrase extraction, and defers LLM processing until a question is asked.
+- GraphRAG Zero (2026) drops the entity graph altogether. Its nodes are chunks, and its edges connect chunks whose embeddings are close.
+
+I took Foundry IQ's entities to be a managed version of the first generation's graph construction and querying, and its topics to be GraphRAG Zero grown into a product feature.
+
+A few things bothered me. An entity graph looks as if it would help with anything, but it should only work when it fits the distribution of questions users actually ask. If so, the first-generation GraphRAG embedded the structure of the query distribution in the data. On the other hand, an agent that searches repeatedly can also assemble answers that span several documents; there, the structure of the query distribution shows up in how the data is queried. I also wondered whether GraphRAG Zero, which uses no entities, deserves the name. My guess was that it is GraphRAG in the sense of using hierarchically structured data to answer questions whose answers span several chunks.
+
+This essay asks when building a graph, and an entity graph in particular, is justified. Put differently: for which kinds of document collections and which kinds of questions is GraphRAG most effective? I answer by comparing the GraphRAG papers and the research that followed them, benchmarks of graph-based RAG, and Foundry IQ's evaluations and documentation.
+
+The answer in brief:
+
+- <strong>Building a graph means computing part of the answers to anticipated questions in advance.</strong> Like a materialized view that a database builds for an expected workload, it pays for itself only when it matches the distribution of questions and is reused often. Foundry IQ's documentation explicitly asks you to design the ontology around the questions you expect users to ask (Chapter 2).
+- <strong>An entity graph is most effective for questions whose answer depends on a complete set of typed facts.</strong> Counting, comparing, finding what two things share or what is missing, and finding what is stated not to apply all fail if a single fact is missed. In Microsoft's evaluation, plain RAG found 72.0% of the needed facts on average but all of them for only 26.8% of the questions, and answered 26.1% correctly. The entity graph answered 93.5% correctly (Chapter 3).
+- <strong>For questions that follow connections across documents, what matters is whether the retrieved text points to the next step.</strong> If each step can be followed from what was just retrieved, an agent that searches repeatedly can answer, and a graph reduces the cost and time of doing so. HippoRAG matched the recall of iterative retrieval at 1/10 to 1/30 of its online retrieval cost. When no document points to the next step, spreading weight across the whole graph found answers that iterative search missed in case studies (Chapter 3).
+- <strong>For questions about themes, what helps is partitioning the corpus into clusters, not the entities.</strong> Even in the first-generation paper, the quality difference from re-summarizing the source text without any graph was small; the graph's main advantage was saving tokens. I think this is why GraphRAG Zero can call itself GraphRAG without entities (Chapter 3).
+- <strong>On the document side, an entity graph needs facts about the same entities scattered across many documents, entities identifiable by name, and stable relationship types.</strong> Questions answered by a single passage need no graph (Chapters 3 and 4).
+- <strong>Agentic search can handle connections that the retrieved text points to and questions nobody anticipated.</strong> But it pays again for every question and cannot confirm on its own that a set of facts is complete. The graph should handle the frequent, well-typed part of the query distribution, and the agent the rest (Chapter 5).
+
+> Figures from papers are as reported; I did not reproduce them. Foundry IQ's features and figures come from Microsoft's posts and documentation as of November 2026, and both graph features are in preview.
+
+## 1. GraphRAG's three generations and Foundry IQ
+
+I explained how GraphRAG works and how to implement it in [an earlier article](/en/blog/graphrag). Here I focus on what each generation builds in advance and when it calls an LLM.
+
+### 1.1 First generation: an LLM reads every document
+
+According to Microsoft Research, GraphRAG did not start as RAG research ([Microsoft Research 2026](https://www.microsoft.com/en-us/research/story/the-evolution-of-graphrag-advancing-systems-and-evaluation-together/)). Its first users were internal threat analysts who needed to read years of reports as a single body of knowledge, find patterns across the collection, and trace the claims in their own reports back to sources. Following Ben Shneiderman's information-seeking mantra, "Overview first, zoom and filter, then details on demand," the team wanted analysts to understand their data before they knew what to ask.
+
+The index is built as follows ([Edge et al. 2024](https://arxiv.org/abs/2404.16130); [GraphRAG documentation](https://microsoft.github.io/graphrag/index/default_dataflow/)):
+
+1. Split the documents into chunks, 1,200 tokens by default.
+2. An LLM extracts entities and relationships from each chunk and writes a description for each. The default entity types are organization, person, geo, and event.
+3. Entities with the same name and type are merged into one node, and an LLM summarizes their collected descriptions into one.
+4. The Leiden algorithm partitions the graph into a hierarchy of communities.
+5. An LLM writes a report for each community.
+
+There are two ways to answer. For a question about the whole dataset, the community reports at one level of the hierarchy are read in parallel to produce partial answers, which are then combined (Global Search). For a question about specific entities, the entities, their relationships, and related chunks are gathered as context (Local Search).
+
+The paper's evaluation targets questions about the whole dataset. It uses two datasets: podcast transcripts (about 1 million tokens) and the news articles of MultiHop-RAG (about 1.7 million tokens). An LLM generated the questions: from a description of each dataset it named five users, five tasks per user, and five questions per task, giving 125 questions per dataset. The paper calls these "global sensemaking" questions, which can be answered without retrieving specific low-level facts. An LLM compared pairs of answers on four criteria: comprehensiveness, diversity, empowerment (how well the answer helps readers make informed judgments), and directness. The paper does not evaluate questions about single facts.
+
+### 1.2 Second generation: deferring LLM work until a question arrives
+
+The first-generation index was useful as an analytical artifact in its own right, but building it took a lot of LLM work. The GraphRAG documentation estimates that graph extraction accounts for roughly 75% of indexing cost ([Indexing Methods](https://microsoft.github.io/graphrag/index/methods/)).
+
+The first remedy was FastGraphRAG. It extracts noun phrases with NLTK or spaCy instead of entities and connects noun phrases that occur in the same chunk. The LLM is used only to write community reports. The documentation says the resulting graph "tends to be quite a bit noisier" than the standard one, but that if your use case is primarily summary questions using Global Search, FastGraphRAG gives high-quality summarization at much lower LLM cost. Section 3.4 returns to this remark.
+
+LazyGraphRAG uses no LLM at all at index time ([Edge, Trinh & Larson 2024](https://www.microsoft.com/en-us/research/blog/lazygraphrag-setting-a-new-standard-for-quality-and-cost/)). It builds a graph from noun-phrase co-occurrence and derives a community hierarchy from graph statistics. When a question arrives, an LLM splits it into subqueries, tests whether candidate chunks are actually relevant, extracts claims only from the relevant chunks, and assembles the answer. A cap on the number of relevance tests (the relevance test budget) trades cost against quality. In an evaluation on 5,590 AP news articles with 50 local and 50 global questions, LazyGraphRAG's indexing cost was the same as vector RAG's and 0.1% of the first generation's. With a budget of 100 relevance tests, its query cost matched vector RAG's, and on global questions it gave answer quality comparable to Global Search at more than 700 times lower query cost. With a budget of 500, at 4% of the query cost of Global Search, it significantly outperformed every method compared on both local and global questions. Even so, the authors do not think all graph-enabled RAG should be lazy, because an index built in advance can be reused; they see LazyGraphRAG as ideal for one-off queries, exploratory analysis, and streaming data. Microsoft Research also notes that keeping the source text until query time preserves details that repeated summarization would lose ([Microsoft Research 2026](https://www.microsoft.com/en-us/research/story/the-evolution-of-graphrag-advancing-systems-and-evaluation-together/)).
+
+Evaluation broadened as well. BenchmarkQED's AutoQ classifies questions along two axes, whether they are derived from the data or from a representative activity (source) and whether they are local or global (scope), giving four classes ([Edge et al. 2025](https://www.microsoft.com/en-us/research/blog/benchmarkqed-automated-benchmarking-of-rag-systems/)). On 1,397 AP health news articles, with 50 questions per class and GPT-4.1 as the judge, LazyGraphRAG won all 96 comparisons against every other method using the same generative model (GPT-4o), all but one of them significantly. The other methods did relatively better on the class they were designed for: Global Search on global questions and vector RAG on local ones. Raising vector RAG's context from 8,000 to 120,000 tokens did not improve its results.
+
+### 1.3 Third generation: a graph from the geometry of embeddings
+
+LazyGraphRAG lowered the cost of preparation, but the wait before an answer could start remained. According to Microsoft Research, LazyGraphRAG and deep-research-style workflows can spend a minute or more gathering and analyzing evidence, which is too slow for interactive use.
+
+GraphRAG Zero uses a graph derived from text embeddings to assemble context that is relevant to the question and representative of the topical structure of the relevant data ([Microsoft Research 2026](https://www.microsoft.com/en-us/research/story/the-evolution-of-graphrag-advancing-systems-and-evaluation-together/)). It makes no LLM calls at index time, and it can be configured to make none at query time either until the final answer is written. The evaluation used 200 synthetic questions over podcast transcripts and news articles, split equally between multi-hop and global questions. With a budget of 50 chunks, the share of the assertions that a global answer should contain rose from 53.4% with vector RAG to 57.4% with GraphRAG Zero. Preparing the context took 0.93 seconds on average, including embedding the question. Vector RAG kept the higher chunk precision. Microsoft Research states that these are research results, not measurements of the Foundry IQ service.
+
+The retrospective describes GraphRAG Zero's graph as derived from text embeddings. The sources I read do not say how its nodes and edges are built. Foundry IQ's documentation describes a topic graph as representing "groups of related content, also called communities, and how those groups connect within a topic hierarchy" ([Microsoft Learn: topic graph](https://learn.microsoft.com/azure/search/agentic-knowledge-source-how-to-topic-graph)). My understanding, chunks connected by embedding proximity and grouped into clusters, is consistent with these descriptions.
+
+### 1.4 Foundry IQ's two graphs
+
+An entity graph in Foundry IQ starts with an ontology ([Microsoft Learn: entity graph](https://learn.microsoft.com/azure/search/agentic-knowledge-source-how-to-entity-graph)). The ontology defines the entity types and relationship types to extract, written as OWL classes and object properties in JSON-LD. At indexing time an LLM reads the documents and extracts the facts that match the ontology. The same entity becomes one node across documents, and every connection keeps its source. You can query by asking the knowledge base in natural language, which translates the question into GQL, or by sending GQL to the graph directly.
+
+The documentation's best practices include this instruction:
+
+> Design your ontology around the key questions you expect users to ask your knowledge base. The quality of the ontology determines the shape and content of the graph, so include the entity types and relationships that those questions require.
+
+A topic graph needs no ontology ([Foundry IQ knowledge graph team 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/knowledge-graphs-in-foundry-iq-improve-evidence-recall-with-fewer-tokens/4573663)). It finds topics and subtopics automatically from existing embeddings and organizes them into a hierarchy that works like a table of contents for the corpus (a sitemap). At retrieval time it uses topic centroid vectors to gather evidence from several relevant topics. During the preview, a knowledge base does not detect on its own whether a question is broad, so the caller sets `topicGraph.kind` to `diverse` ([Microsoft Learn: topic graph](https://learn.microsoft.com/azure/search/agentic-knowledge-source-how-to-topic-graph)).
+
+My guess that topics correspond to GraphRAG Zero is consistent with the sources. Microsoft Research says GraphRAG Zero is available as an option in Foundry IQ and describes its purpose as gathering relevant, representative evidence at interactive speed. Topics are likewise built from existing embeddings without an ontology, and their purpose is to gather evidence across themes.
+
+My view of entities as a managed first generation was only half right. As in the first generation, an LLM reads the documents at index time and extracts entities and relationships. The differences are that the extracted facts are typed by an ontology and queried in GQL, and that no community reports are written. In the first generation, relationships were free-text descriptions, and Global Search answered by reading community reports. Foundry IQ splits the two roles the first-generation graph played: the entity graph handles precise facts about specific entities, and the topic graph handles themes across the collection.
+
+The table compares the approaches by what they build in advance and when they call an LLM.
+
+| Approach | Graph nodes | LLM at index time | LLM at query time | Built in advance |
+| --- | --- | --- | --- | --- |
+| GraphRAG (first generation) | Entities (default: organization, person, geo, event) | Extraction, description summaries, community reports | Combining reports; Local Search answers | Entity graph, community hierarchy, reports |
+| FastGraphRAG | Noun phrases | Community reports only | Same as above | Co-occurrence graph, hierarchy, reports |
+| LazyGraphRAG | Noun phrases | None | Relevance tests, claim extraction, answer | Co-occurrence graph, hierarchy |
+| GraphRAG Zero | Derived from embeddings (details not given in the sources) | None | Answer only (configurable) | Embedding-derived graph |
+| Foundry IQ entities | Entities of the types the ontology defines | Extraction guided by the ontology | Natural language to GQL; answer | Typed facts with sources |
+| Foundry IQ topics | Topics (groups of content) | Topic names and descriptions only | Answer | Topic hierarchy and centroid vectors |
+| Agentic search | None (an ordinary search index) | None | Planning searches, judging results, answer | Nothing |
+
+For Foundry IQ topics, the LLM use at index time is my inference from Microsoft's evaluation notes, which say the team regenerated topic titles and descriptions with GPT-5.6 Luna to measure their quality.
+
+## 2. A graph writes the query distribution into the index
+
+### 2.1 The graph as a materialized view
+
+Databases often compute frequently used joins and aggregates in advance and store the results as materialized views or indexes. Which ones to build depends on the expected set of queries, the workload. Classic examples are choosing which cells of a data cube to materialize to minimize query time ([Harinarayan et al. 1996](https://doi.org/10.1145/233269.233333)) and a tool that takes a workload of SQL queries and suggests a set of indexes ([Chaudhuri & Narasayya 1997](https://www.vldb.org/conf/1997/P146.PDF)). A materialized view that no query uses only costs storage and maintenance whenever the base data changes.
+
+A graph for RAG has the same structure. When an LLM reads the documents at index time and identifies entities, it is building join keys across documents in advance. A community report is an aggregate over part of the data, computed in advance. Foundry IQ's announcement puts it this way: without the right building blocks, "agents repeatedly search for and piece together the same facts and relationships, adding time and cost" ([Castro 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/foundry-iq-introducing-knowledge-graphs-engineered-for-agents/4572683)). A graph replaces that repetition with one computation done in advance.
+
+From this point of view, four things decide whether to build a graph:
+
+- <strong>Fit</strong>: the share of actual questions that can use the joins and aggregates the graph computed in advance.
+- <strong>Reuse</strong>: how many such questions arrive while the graph is in use.
+- <strong>Updates</strong>: how often the documents change and what it costs to keep the graph current.
+- <strong>Cost of the alternative</strong>: the cost and latency of computing the same answer at query time.
+
+In data-platform terms, an entity graph that extracts facts according to an ontology is schema-on-write. LazyGraphRAG and agentic search, which have an LLM read documents at query time, are schema-on-read. The former answers questions that fit its schema quickly and consistently; the latter can also handle questions nobody anticipated.
+
+### 2.2 The questions the first generation assumed
+
+In a July 2024 post, Microsoft Research wrote that community summaries provide an overview of a dataset "without needing to know which questions to ask in advance" ([Microsoft Research 2024](https://www.microsoft.com/en-us/research/blog/graphrag-new-tool-for-complex-data-discovery-now-on-github/)). The community hierarchy follows from the structure of the graph's edges and does not depend on any question. In that respect, the first-generation graph does not embed a query distribution.
+
+What counts as a node and what the reports say, however, presuppose a particular kind of question. The default entity types are organization, person, geo, and event, and the examples in the extraction prompt are news stories about a central bank meeting, a stock listing, and a hostage exchange ([extract_graph.py](https://github.com/microsoft/graphrag/blob/main/packages/graphrag/graphrag/prompts/index/extract_graph.py)). The community report prompt casts the LLM as an assistant that "helps a human analyst to perform general information discovery" ([community_report.py](https://github.com/microsoft/graphrag/blob/main/packages/graphrag/graphrag/prompts/index/community_report.py)). Reports are meant to inform decision-makers about a community and its potential impact; they cover the key entities' legal compliance, technical capabilities, reputation, and noteworthy claims, and include an "impact severity rating" from 0 to 10. True to its origins in threat analysis, these are an analyst's questions about what organizations and people do and what impact they may have.
+
+Auto prompt tuning also adapts to the data, not to the questions ([Auto Prompt Tuning](https://microsoft.github.io/graphrag/prompt_tuning/auto_prompt_tuning/)). It infers the domain and entity types from a sample of documents and rewrites the prompts, but it takes no user questions as input.
+
+So my hypothesis that the first generation embedded the query distribution in the data was half right. How the corpus is partitioned comes from the data. What counts as a node and what is written about each cluster presuppose one kind of user, the analyst. The questions used in the paper's evaluation were also global questions generated from imagined users and their tasks (Section 1.1).
+
+### 2.3 Foundry IQ separates where the assumptions live
+
+In Foundry IQ's entities, the query distribution is made explicit as an ontology. Microsoft showed how much refining the ontology changes the facts extracted from SEC filings ([Foundry IQ knowledge graph team 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/knowledge-graphs-in-foundry-iq-improve-evidence-recall-with-fewer-tokens/4573663)). An agent refined a starting ontology, generated automatically from topics, so that it "could represent and answer common questions asked about SEC filings," and then improved it once more. Each version was used for five extraction runs.
+
+| | Starting point | First refinement | Final ontology |
+| --- | --- | --- | --- |
+| Entity types | 38 | 43 | 49 |
+| Relationship types | 78 | 100 | 134 |
+| Distinct facts extracted (mean of 5 runs) | 5,474.6 | 7,235.2 | 7,656.2 |
+
+The final ontology extracted 40% more distinct facts, and 81% of that increase came from the first refinement. Refining the ontology for the expected questions was enough to extract 40% more distinct facts from the same documents. What the graph contains depends on the questions it was designed for as well as on the documents.
+
+For topics, the assumptions live in the corpus's own distribution. Which chunks lie close together in embedding space decides how themes are divided. The only assumption about questions is that a broad question is best served by evidence that covers the relevant themes evenly. In exchange, the caller decides which questions are broad (Section 1.4).
+
+In agentic search, the model that plans the searches works out the structure of each question at query time. The assumptions about questions do not disappear; they move into the planner. Foundry IQ's Microsoft Retriever 1 is a model specialized in planning searches ([Castro 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/foundry-iq-introducing-knowledge-graphs-engineered-for-agents/4572683)). In research, Search-R1 learned what to search and when through reinforcement learning on questions from NQ and HotpotQA ([Jin et al. 2025](https://arxiv.org/abs/2503.09516)). The distribution of training questions becomes part of its search policy.
+
+In short, assumptions about the questions live in the ontology, in the geometry of the corpus, or in the planner. Where they live determines what it costs to change them. Changing the ontology means rereading the whole corpus. The planner's instructions can change with every question. The corpus geometry holds almost no assumptions to change, but what it gives you is coverage of themes, not precise facts.
+
+## 3. Looking at the questions
+
+I divide questions into four kinds by where the evidence for the answer is and how much of it there is.
+
+### 3.1 Facts stated in one place
+
+In Foundry IQ's evaluation, for questions whose answers are stated directly in the text (fact lookups, timelines, acquisitions, corporate structure), entities and RAG were nearly equal, at 98% and 96% correct. RAG used 3.1 times as many tokens.
+
+Research points the same way. Han et al. compared plain RAG with several graph RAG methods on the same questions ([Han et al. 2025](https://arxiv.org/abs/2502.11371)). On NQ, whose questions ask for a single fact, RAG scored an F1 of 64.78, against 63.01 for Microsoft GraphRAG's Local Search, 61.03 for HippoRAG 2, and 50.27 for a method that uses a knowledge graph built with LlamaIndex. The HippoRAG 2 paper also reports that on simple factual questions such as NQ and PopQA, every structure-augmented RAG method it tested (GraphRAG, LightRAG, RAPTOR, HippoRAG) falls short of strong embedding retrieval ([Gutiérrez et al. 2025](https://arxiv.org/abs/2502.14802)). In GraphRAG-Bench, on fact retrieval over novels, RAG with reranking scored 60.9 against 49.3 for Microsoft's GraphRAG ([Xiang et al. 2025](https://arxiv.org/abs/2506.05690)).
+
+One reason is that an LLM-built graph drops information from the documents. In Han et al.'s study, the knowledge graph that GPT-4o-mini built with LlamaIndex's method contained only 65.8% of the answer entities for HotpotQA and 65.5% for NQ. Answering from the graph's triples alone gave an F1 of 34.3 on NQ, about half of RAG's 64.8. Zhou et al., who compared 12 methods in a unified framework, also conclude that retaining the original text chunks is crucial ([Zhou et al. 2025](https://arxiv.org/abs/2503.04338)). Repeated summarization loses details too, which is why LazyGraphRAG keeps the source text until query time (Section 1.2).
+
+There is no reason to build a graph for questions answered by a single passage. If a graph already exists for other purposes, it may save tokens on such questions, as in Foundry IQ's evaluation.
+
+### 3.2 Answers that depend on a set of facts
+
+Foundry IQ evaluated entities on six classes of questions about SEC filings. In each class, the answer depends on the set of facts that meet some condition.
+
+| Question class | Example | Entities | RAG |
+| --- | --- | --- | --- |
+| Negative claims | Which X is stated not to apply? | 83.3% | 0.0% |
+| Counting and calculating | Which X has the most Y? | 100.0% | 17.6% |
+| Source tracing | Which source supports X? | 100.0% | 28.6% |
+| Patterns and outliers | Which X doesn't fit the pattern? | 100.0% | 44.4% |
+| Shared connections | Which Xs do Y and Z have in common? | 66.7% | 33.3% |
+| Gaps and differences | Which X is missing from Y? | 75.0% | 50.0% |
+| All classes | | 93.5% | 26.1% |
+
+The table shows the share of correct answers. RAG retrieved 72.0% of the needed facts on average but all of them for only 26.8% of the questions. It used 13,231 tokens per run on average, about 2.8 times the entities' 4,725, and the extra tokens did not lead to correct answers. Microsoft explains that for counts, overlaps, or distinct connections, one missing fact makes the answer wrong. Asked which products two companies both offer, a retriever that finds most of the relevant passages still answers wrongly if it misses one product.
+
+Retrieval of the top k results is weak on these questions for several reasons:
+
+- <strong>The question states a condition and does not name the members of the answer.</strong> A question about "products both companies offer" contains none of the product names, and the passage about each product need not resemble the question.
+- <strong>The members of the set do not fit in the top k.</strong> QUEST collects 3,357 questions with implicit set operations, such as "A and B" or "A but not B," over 325,505 Wikipedia documents; answers have 10.5 members on average ([Malaviya et al. 2023](https://arxiv.org/abs/2305.11694)). Even with the best dense retriever, all the answers were in the top 100 for only 14.2% of the questions. For intersection questions, F1 dropped to 0.092, and most false positives satisfied only one of the conditions: the systems treated intersection as union.
+- <strong>Negation is hard for retrieval models.</strong> A question about negative claims requires both reading negation and listing every candidate it applies to. On the first point, NevIR asks models to rank two documents that differ only by a negation, and most retrieval models, including state-of-the-art ones, performed the same as or worse than random ranking ([Weller et al. 2024](https://arxiv.org/abs/2305.07614)). Cross-encoders, the kind of model used for reranking, did best, but they remained far from human performance.
+- <strong>A single vector can represent only so many combinations.</strong> Weller et al. showed that for every combination of k documents to be returnable as the top k, the embedding dimension must grow with the number of combinations ([Weller et al. 2026](https://arxiv.org/abs/2508.21038)). On their LIMIT dataset, built from simple questions such as "who likes X" over pairs of documents, BM25 reached a Recall@100 of 93.6 while most state-of-the-art embedding models scored below 20. The limit comes from retrieving with one vector per document; lexical matching, multi-vector retrieval, and having an LLM read the documents avoid it. The result does not show that only graphs can solve these questions.
+
+An agent can raise recall by searching more. But it cannot confirm that a set is complete without reading every document that might contain a member. Reading everything for each question amounts to redoing extraction at query time. LazyGraphRAG's relevance test budget can be seen as the knob that sets how much to spend on that rereading.
+
+An entity graph moves completeness from retrieval time to extraction time. If the index reads every document once and puts every fact of the defined types into a table, counting and comparing become table queries. What this guarantees, however, is completeness only for the types the ontology defines, and only for the facts the extraction caught. As Section 2.3 showed, refining the ontology alone increased the extracted facts by 40%. On the benchmark built by the KGGen authors, GraphRAG's extraction recovered 47.8% of the facts in the articles, and the best method 66.1% ([Mo et al. 2025](https://arxiv.org/abs/2502.09956)).
+
+### 3.3 Following connections across documents
+
+Now consider questions that span documents and whose answer depends on a chain of facts rather than a set. The HippoRAG paper divides these into two kinds ([Gutiérrez et al. 2024](https://arxiv.org/abs/2405.14831)). In a *path-following* question such as "In which district was Alhandra born?", reading the first document tells you what to look for next. In a *path-finding* question such as "Which Stanford professor works on the neuroscience of Alzheimer's?", you must find one path that satisfies two conditions among many candidates. In the paper's words, such a question "requires identifying one path between a set of entities when many paths exist to explore instead of following a specific path."
+
+Iterative retrieval can answer path-following questions. IRCoT retrieves the next paragraphs using each new sentence of its chain of thought as the query ([Trivedi et al. 2023](https://arxiv.org/abs/2212.10509)); the idea is that what to retrieve for the second step is unknown until the first step has been read. On 2WikiMultihopQA, it raised recall by up to 22.6 points over retrieving once.
+
+For path-finding, graph methods such as HippoRAG helped. HippoRAG builds a graph from triples extracted from the documents and runs Personalized PageRank from the entities in the question, spreading weight across the whole graph. Nodes that receive weight from both conditions stand out, so a single computation finds candidates that satisfy both. On the Stanford question, embedding retrieval and IRCoT returned the same wrong top three, while HippoRAG returned the correct answer, Thomas Südhof. The paper's evidence for path-finding, however, is a case study of a few questions.
+
+In numbers, Recall@5 on 2WikiMultihopQA rose from 68.2 with embedding retrieval (ColBERTv2) to 89.1 with HippoRAG. On HotpotQA, whose questions carry more context in their text, it fell from 79.3 to 77.7. Compared with iterative retrieval, the online retrieval cost for 1,000 questions was \$0.1 for HippoRAG against \$1–3 for IRCoT, and the time was 3 minutes against 20–40. In exchange, HippoRAG spends about \$15 and 60 minutes per 10,000 passages building its index. The two complement each other: combining IRCoT with HippoRAG raised Recall@5 further on every dataset.
+
+So for questions that follow connections, the value of a graph depends on whether the retrieved text points to the next step. If it does, an agent that searches repeatedly reaches the answer, and a graph is a way to prepay and reduce the cost and time. If it does not, repeated searching has no next query to write. Spreading weight across the whole graph can look for candidates that satisfy several conditions at once in one computation, although the evidence for this is still limited to case studies.
+
+### 3.4 Questions about themes across the dataset
+
+These are the questions the first-generation GraphRAG was designed for. In the paper's evaluation (Section 1.1), answers built from community reports at the four levels of the hierarchy (C0 at the top to C3 at the bottom) beat vector RAG's answers 72–79% of the time on comprehensiveness and 62–81% on diversity ([Edge et al. 2024](https://arxiv.org/abs/2404.16130)).
+
+The paper also included a baseline without any graph: map-reduce summarization over the source text chunks themselves (TS). TS also beat vector RAG on comprehensiveness, 80–83% of the time, and in direct comparisons, the community-report answers beat TS 50–64% of the time on comprehensiveness. In the revised version's additional evaluation, which measures comprehensiveness by the number of claims an answer contains, there was no significant difference between C0–C3 and TS. The clear difference was cost: the context tokens per question were 2.3–2.6% of TS's at the top level (C0) and still 67–74% at the bottom level (C3). On empowerment, C0 beat vector RAG only about 43% of the time. Top-level reports, summarized several times over, tend to lose specific evidence.
+
+What helped with global questions was the map-reduce that reads and summarizes the whole corpus. The graph's role was to prepare those summaries in advance so that each question reads less. This fits the FastGraphRAG documentation's remark that a noisy noun-phrase graph is enough for summary questions (Section 1.2). LazyGraphRAG, which prepares no summaries and reads only the relevant chunks at query time, matched Global Search in quality at less than 1/700 of the cost. In BenchmarkQED, giving vector RAG 120,000 tokens of context did not improve its results. For global questions, reading from across the corpus helps more than reading more text similar to the question.
+
+The third generation does not use LLM-written reports at all. In GraphRAG Zero's evaluation, the assertion coverage of global answers rose from 53.4% to 57.4% (Section 1.3). Foundry IQ's topic graph raised evidence recall (the share of the facts an answer needs that the retrieved documents contain) on thematic questions across six datasets from 71.2% to 79.1% ([Foundry IQ knowledge graph team 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/knowledge-graphs-in-foundry-iq-improve-evidence-recall-with-fewer-tokens/4573663)). The gain ranged from 3.6 to 13.2 points depending on the dataset. With the same evidence budget, it beat MMR, a classic method for diversifying search results, by 16.3 points and retrieved 19.8–43.1% more distinct documents. For a question about Activision Blizzard's business, the top 30 passages spanned only 5 topics with vector search but 17 with the topic graph. RAPTOR, which builds a tree of summaries by clustering embeddings, also improved questions about whole documents without any entities ([Sarthi et al. 2024](https://arxiv.org/abs/2401.18059)), although its gains in controlled comparisons were small, for example from 54.9% to 56.6% on QuALITY.
+
+The cost is high. In Zhou et al.'s comparison of 12 methods, Global Search did best on abstract questions, but each question took 57 times as long as vector RAG and used 210 times as many tokens ([Zhou et al. 2025](https://arxiv.org/abs/2503.04338)). Results also split when the evaluation changes. WildGraphBench has systems summarize a section of a Wikipedia article from the external documents it cites; scored against the cited statements, plain RAG achieved a higher F1 than every graph RAG method ([Wang et al. 2026](https://arxiv.org/abs/2602.02053)). The authors attribute this to graph RAG's aggregation, which emphasizes high-level statements at the expense of fine-grained details.
+
+Taken together, what helps with questions about themes is a structure that partitions the corpus into clusters and gathers evidence from each. Entities are just one way to form the clusters. The first generation forms them from the entity graph with the Leiden algorithm, FastGraphRAG from noun-phrase co-occurrence, and GraphRAG Zero and topic graphs from embedding proximity. Entity graphs extracted by LLMs also tend to be sparse. In graphs extracted from earnings calls, news, and podcasts, the average degree was 2.88–4.42 and 55–60% of nodes had degree 1. Hossain and Sarıyüce proved that on graphs whose average degree is constant and whose nodes mostly have low degree, the Leiden algorithm faces exponentially many near-optimal partitions, so the communities can change from one build to the next ([Hossain & Sarıyüce 2026](https://arxiv.org/abs/2603.05207)). The clusters obtained from an entity graph are not the one correct partition.
+
+I think GraphRAG Zero can call itself GraphRAG without entities because it inherits the part of the first generation that helped with global questions: the structure that partitions the corpus into clusters. In that sense, my reading of it as "using a hierarchy to answer questions that span several chunks" was right, with one addition: the hierarchy is not the documents' own outline but clusters discovered in a graph.
+
+### 3.5 Telling the kinds of questions apart
+
+No structure is best for all four kinds. In BenchmarkQED, too, vector RAG was strong on local questions and Global Search on global ones (Section 1.2). StructRAG chooses one of five structures for each task: a table, a graph, an algorithm, a catalogue, or chunks ([Li et al. 2025](https://arxiv.org/abs/2410.08815)). The paper starts from the idea that tables suit statistical analysis and graphs suit long chains of inference. Choosing the structure per task scored 60.4 on Loong, while using only a graph for every task scored 22.7, only chunks 53.9, and only tables 49.7.
+
+Adaptive-RAG uses a small classifier to judge question complexity and chooses among no retrieval, single-step retrieval, and iterative retrieval ([Jeong et al. 2024](https://arxiv.org/abs/2403.14403)). With FLAN-T5-XL, it took 3.60 times the time of single-step retrieval, against 8.81 times for always iterating, and scored an F1 of 46.94 against 48.85. Iterating on simple questions sometimes cost time and accuracy at once: on SQuAD, iterative retrieval scored an F1 of 35.6 against 39.3 for single-step retrieval.
+
+During the preview, Foundry IQ also leaves it to the caller to decide whether a question is broad (Section 1.4). Whether the decision is placed at index time as an ontology or at query time as a router, the system must know somewhere what kind of question it is answering.
+
+## 4. Looking at the documents
+
+Seen from the document side, the results of Chapter 3 point to three conditions under which an entity graph pays off.
+
+### 4.1 Facts about the same entities are scattered across many documents
+
+Entity nodes are join keys that connect facts across documents. A join is useful only when facts sharing a key are spread over many documents. The earnings call transcripts and SEC filings in Foundry IQ's evaluation meet this condition well. The same companies, business segments, and products recur in every quarter's documents, and questions such as capital expenditure in each quarter can be answered only by collecting one fact from each period. The threat-analysis reports that Microsoft Research first worked with were also a collection in which the same organizations and people appear across years of reports.
+
+Conversely, if each document is self-contained and an entity appears in only one document, entity nodes have almost no edges across documents. In collections such as product manuals or FAQs, where the answer to a question sits in one section, the graph merely rearranges the documents in another form.
+
+Research results are consistent with this condition. HippoRAG improved substantially on 2WikiMultihopQA, whose questions can be answered only through an entity that bridges two documents, but not on HotpotQA, whose questions carry more context in their text (Section 3.3). WildGraphBench uses the long external documents cited by Wikipedia articles as its corpus, and graph RAG outperformed plain RAG on questions that gather several facts from a moderate number of documents ([Wang et al. 2026](https://arxiv.org/abs/2602.02053)). Built with the same pipeline, this corpus's graph had a maximum degree of 967, far above the 50–195 of the other benchmarks. The authors attribute this to entities that recur across many documents becoming hubs, although that is their interpretation rather than a controlled experiment.
+
+Before building a graph, I would extract named entities from a sample of the documents and look at how many documents each entity appears in. It is also worth checking whether the entities involved in answering real questions appear across several documents. If most entities appear in only one document, I expect an entity graph to add little.
+
+### 4.2 Entities are identifiable by name, and relationship types are stable
+
+For join keys to work, the same thing must end up in the same node. The first-generation GraphRAG merges only entities whose names and types match exactly ([GraphRAG documentation](https://microsoft.github.io/graphrag/index/default_dataflow/)), so spelling variants and abbreviations become separate nodes. HippoRAG compensates by linking names whose embeddings have a cosine similarity above 0.8 with synonym edges, yet of 100 errors on MuSiQue, 48 came from named-entity extraction and 28 from triple extraction ([Gutiérrez et al. 2024](https://arxiv.org/abs/2405.14831)). The extraction model matters too. In Han et al.'s study, building the graph with GPT-4o instead of GPT-4o-mini raised accuracy on MultiHop-RAG from 71.17% to 75.08%, and on temporal questions from 49.06% to 58.49% ([Han et al. 2025](https://arxiv.org/abs/2502.11371)).
+
+Fields where entities have identifiers or standard names are at an advantage. Company names and ticker symbols, product model numbers, generic drug names, gene symbols, and CVE identifiers refer to the same thing by the same name across documents. In documents centered on common personal names or on general nouns whose meaning shifts with context, errors in entity resolution become errors in the joins.
+
+Relationship types also need to be stable, because an ontology lists in advance the types of relationship to extract. Even in the narrow domain of SEC filings, the final ontology needed 49 entity types and 134 relationship types (Section 2.3). Microsoft notes that defining a good ontology has historically been one of the most labor-intensive parts of building an enterprise knowledge graph. Documents whose answers are sequences of steps, such as procedures, and documents whose meaning lies in claims and arguments, such as essays, tend to lose meaning when broken into entity-relationship triples. The first generation limited this loss by keeping relationships as free-text descriptions. In exchange, free-text relationships are hard to count or compare.
+
+### 4.3 Volume and update frequency
+
+The cost of building the index grows with the size of the corpus. In Xiang et al.'s measurements, Microsoft's GraphRAG used 654,673 tokens to index one 56,000-token book ([Xiang et al. 2025](https://arxiv.org/abs/2506.05690)), about 12 times the corpus. On the 11,656 passages of MuSiQue, GraphRAG's indexing consumed 115.5 million LLM input tokens, far more than HippoRAG 2's 9.2 million and RAPTOR's 1.7 million ([Gutiérrez et al. 2025](https://arxiv.org/abs/2502.14802)). In the KET-RAG paper's estimates for MuSiQue, indexing with GraphRAG cost \$2.30–24.94, more than 100 times the \$0.02–0.05 of a vector index ([Huang et al. 2025](https://arxiv.org/abs/2502.09304)).
+
+If the corpus is small and questions are few, you can also have the LLM read everything. In the Self-Route study, reading the full long context beat RAG on average across nine datasets (49.70 against 37.33 with Gemini-1.5-Pro) ([Li et al. 2024](https://arxiv.org/abs/2407.16833)). Having RAG judge first whether it can answer and sending only the remaining questions to the long context scored 46.41 with 38.4% of the tokens. Another study reports that on comparison questions, reading the long context scored about 15 points higher than RAG on average ([Li et al. 2025, LaRA](https://arxiv.org/abs/2502.09977)).
+
+Update frequency matters as well. Entities from new documents can be extracted and added, but redoing entity resolution or rebuilding communities and their reports can affect the whole graph. LightRAG made updates a matter of merging the nodes and edges extracted from new documents into the existing graph ([Guo et al. 2025](https://arxiv.org/abs/2410.05779)). Changing the ontology means rereading every existing document. Microsoft Research describes LazyGraphRAG as suited to streaming data (Section 1.2) and GraphRAG Zero as something that can be built and updated continuously at interactive speed. Preparing context as agents rewrite documents and code and as observations accumulate is one of the research directions Microsoft Research names next.
+
+## 5. Dividing the work with agentic search
+
+### 5.1 Pay per question or pay in advance
+
+Back to the second question from the introduction. An agent that searches repeatedly can also produce answers that span several documents. IRCoT in Section 3.3 is one example; Search-R1 learns how to search through reinforcement learning, and with a 7B model it raised average exact match across its benchmark datasets from 0.304 with RAG to 0.431 ([Jin et al. 2025](https://arxiv.org/abs/2503.09516)).
+
+The difference lies in how the cost is paid. An agent repeats searching and reasoning for every question and pays each time. In Adaptive-RAG's measurements, iterative retrieval took 8.81 times as long as single-step retrieval (Section 3.5). A graph is paid for in advance and shared across many questions. In Foundry IQ's evaluation, answering with the entity graph used about a third of RAG's tokens per question (Section 3.2). In an example analysis of Microsoft's earnings calls, adding entities and topics to RAG raised the share of the 24 required facts recovered from 64.2% to 92.0% while cutting tokens from 212,718 to 102,288 ([Foundry IQ knowledge graph team 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/knowledge-graphs-in-foundry-iq-improve-evidence-recall-with-fewer-tokens/4573663)).
+
+Whether prepaying pays off depends on the reuse condition of Section 2.1. Here is a rough estimate. Assume indexing consumes about 12 times the corpus in tokens (Xiang et al.'s measurement for Microsoft's GraphRAG) and that the graph saves about 8,500 tokens per question (the gap between RAG and entities in Foundry IQ's evaluation). Then the tokens saved catch up with the tokens prepaid after about 1,400 questions per million tokens of corpus. An analysis that asks a few dozen questions never pays off in tokens, while an agent that answers several hundred questions a day catches up within days. The estimate combines figures from different evaluations and ignores the price difference between input and output tokens as well as the option of using a cheaper model for extraction. Still, it shows that a graph's value grows with the number of questions it serves, consistent with Microsoft Research's view that LazyGraphRAG suits one-off analyses.
+
+For questions whose answer depends on a set of facts, however, the difference in correctness matters more than tokens. RAG answered 26.1% of Foundry IQ's questions correctly, and more tokens did not help. An agent that searches more raises recall but cannot confirm that the set is complete (Section 3.2).
+
+### 5.2 Which handles what
+
+The two complement each other. In Han et al.'s study with Llama-3.1-8B, 13.6% of the MultiHop-RAG questions were answered correctly only by graph RAG and 11.6% only by plain RAG. With Llama-3.1-70B, passing both contexts together improved on the best single method by 6.4%. Combining HippoRAG with IRCoT raised recall beyond either alone (Section 3.3).
+
+Handing an agent a graph as a tool, however, does not guarantee that the agent will use it well. A team at AWS compared nine configurations of RAG, graph RAG, and agents on semi-structured precision-medicine data (STaRK-Prime) ([Chen et al. 2026](https://arxiv.org/abs/2606.25656)). An agent whose only tool was document retrieval reached a Hit@1 of 0.688, the second highest of all configurations. Adding retrieval over the existing knowledge graph as a second tool lowered it to 0.606 and roughly doubled the tokens used. Graph RAG over a graph built from the documents (0.560) fell below plain RAG (0.615). The best configuration appended each entity's neighboring relationships to its document and searched with plain RAG (0.697): it computes the graph's joins in advance and puts them into the index as text. From the materialized-view perspective of Section 2.1, joins computed in advance need not live in a graph database.
+
+To summarize, agents suit unanticipated questions, connections that the retrieved text points to, small or fast-changing corpora, and questions that do not need a complete set. Graphs suit questions about sets of typed facts that recur under a stable schema, connections the retrieved text does not point to, and tight latency budgets. In the example in Foundry IQ's entity graph documentation, the knowledge base's retrieval instructions say to use `graph_search` for entity relationship questions, leaving the model that plans the searches to decide which questions use the graph. Here too, telling the kinds of questions apart is the key (Section 3.5).
+
+## 6. Reading the evaluation numbers
+
+The numbers so far depend heavily on how each evaluation was built.
+
+- <strong>The question set decides which method wins.</strong> The first-generation paper's questions were generated to ask about the whole dataset. In BenchmarkQED, each method was strongest on the class it was designed for (Section 1.2). Foundry IQ's entity evaluation used six classes of questions that depend on sets of facts, with an ontology refined for common questions about SEC filings (Section 2.3). These results measure what a graph does when it fits the question distribution.
+- <strong>Having an LLM compare two answers is biased.</strong> Zeng et al. showed that swapping the order of the answers changes win rates by more than 30%, and that comparing a method with itself can produce 90% against 10% ([Zeng et al. 2025](https://arxiv.org/abs/2506.06331)). A 25-token difference in length on answers of about 200 tokens shifted win rates by more than 50%. Under their debiased protocol, LightRAG's win rate against plain RAG fell from the original paper's 66.70% to 39.06%. In Han et al.'s summarization comparisons, the answer shown first won 97% of the time in one setting. Judgments of comprehensiveness and diversity tend to favor long, broad answers.
+- <strong>Matching tokens narrows the gap.</strong> Han et al. showed that giving RAG about 9,800 tokens instead of about 3,600 raised its MultiHop-RAG accuracy from 65.77% to 71.01%, nearly matching graph RAG's 71.17%. On temporal questions, graph RAG still led (49.06% against 43.74%).
+- <strong>The same name can mean different systems.</strong> The "Lazy-GraphRAG" that Xiang et al. evaluated used 590,000 tokens to build its index, so it is a different implementation from Microsoft's LazyGraphRAG, which uses no LLM at index time. LightRAG beat plain RAG by a wide margin in its own paper but averaged an F1 of only 6.6 when the HippoRAG 2 authors reproduced it. Numbers cannot be compared without checking which implementation and which search mode a paper's "GraphRAG" refers to.
+- <strong>Each generation used different metrics.</strong> The first generation used LLM win rates, GraphRAG Zero the assertion coverage of answers, and Foundry IQ evidence recall and accuracy. The numbers cannot be compared across generations. Microsoft's figures come from Microsoft's own evaluations, and GraphRAG Zero's figures are not measurements of the Foundry IQ service.
+
+Microsoft's documentation likewise recommends starting with one key use case and a small set of representative questions, and checking whether the graph supports the connections those questions need before expanding ([Microsoft Learn: knowledge graph overview](https://learn.microsoft.com/azure/search/knowledge-graph-features-overview)). Measurements on your own question distribution are more direct evidence than any published evaluation.
+
+## 7. A decision procedure
+
+The argument so far can be turned into an order for deciding which retrieval structure to add.
+
+<ArchifyDiagram slug="when-graphrag-pays-off" name="structure-choice" />
+
+1. <strong>Collect and classify real questions.</strong> Gather questions from production logs or expected Q&A and sort them by the shape of the evidence their answers need: stated in one place, about themes across the corpus, dependent on a set of facts, or following a chain of connections.
+2. <strong>Start with hybrid search and agentic search, then classify the failures.</strong> Combine vector search, keyword search, and reranking, and let the system search repeatedly where needed. Sort the failed questions into missed facts, skewed themes, and missed connections.
+3. <strong>Add the structure that matches each kind of failure.</strong> If missed members of sets dominate and the question types are fixed, write an ontology from the failed questions and build an entity graph; if the types are not fixed, extract at query time. Try a topic graph for skewed themes, and graph-wide weight spreading for connections the retrieved text does not point to.
+4. <strong>Check the document conditions.</strong> On a sample, check whether entities appear across several documents, whether they can be identified by name, and whether the relationship types are stable (Chapter 4).
+5. <strong>Estimate whether the investment pays off.</strong> From the indexing cost, the savings per question, the number of questions expected, and how often the documents change, estimate whether the prepaid cost can be recovered (Section 5.1).
+6. <strong>Build small and measure.</strong> Start with one use case and a few entity types, check them on representative questions, and then expand. In Foundry IQ's SEC example, the first refinement delivered 81% of the increase in facts (Section 2.3).
+
+The figure shows the decisions of steps 1–3 for each kind of question. A real system receives several kinds of questions, so in practice these structures are layered rather than swapped, and each question is routed to the one that suits it.
+
+## Conclusion
+
+To return to the questions from the introduction:
+
+My sense that an entity graph does not help unless it fits the question distribution was right. Foundry IQ's documentation asks for the ontology to be designed around the expected questions, and refining the ontology increased the distinct facts extracted from the same documents by 40%. Building a graph means computing part of the answers to anticipated questions in advance; like a materialized view in a database, it pays off when it fits the questions, is reused often, and can keep up with updates.
+
+The hypothesis that the first generation embedded the query distribution in the data was half right. How the corpus was partitioned came from the data, while what counted as a node and what the reports said presupposed the questions of a threat analyst. Foundry IQ separates the two: entities make the query distribution explicit as an ontology, and topics follow the corpus's own distribution.
+
+Agentic search handles the structure of questions in how the data is queried. It suits connections that the retrieved text points to and questions nobody anticipated, but it pays again for every question and cannot confirm that a set of facts is complete. The agent carries an assumption of its own: the question distribution its planner learned from.
+
+GraphRAG Zero can be called GraphRAG because it inherits what helped with global questions: the structure that partitions the corpus into clusters. Even in the first-generation paper, the graph's main effect on global questions was to prepare summaries in advance and save tokens.
+
+Finally, to answer the question of this essay: an entity graph is worth building when you can write down the questions in advance, their answers depend on complete sets of typed facts, those facts concern entities identifiable by name and are scattered across many documents, and questions of the same types recur often enough to recover the cost of extraction. When any of these is missing, hybrid search, a topic graph, query-time extraction, or agentic search reaches the same answers more cheaply.
+
+## References
+
+### Microsoft announcements and documentation
+
+- Pablo Castro: [Foundry IQ: Introducing knowledge graphs, engineered for agents](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/foundry-iq-introducing-knowledge-graphs-engineered-for-agents/4572683) (Microsoft Foundry Blog, November 17, 2026)
+- Foundry IQ knowledge graph team: [Knowledge graphs in Foundry IQ improve evidence recall with fewer tokens](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/knowledge-graphs-in-foundry-iq-improve-evidence-recall-with-fewer-tokens/4573663) (Microsoft Foundry Blog, November 17, 2026)
+- Microsoft Learn: [Knowledge graph features overview](https://learn.microsoft.com/azure/search/knowledge-graph-features-overview) (2026)
+- Microsoft Learn: [Create and query an entity graph](https://learn.microsoft.com/azure/search/agentic-knowledge-source-how-to-entity-graph) (2026)
+- Microsoft Learn: [Configure topic graph retrieval in Foundry IQ](https://learn.microsoft.com/azure/search/agentic-knowledge-source-how-to-topic-graph) (2026)
+- Microsoft Research: [The evolution of GraphRAG: Advancing systems and evaluation together](https://www.microsoft.com/en-us/research/story/the-evolution-of-graphrag-advancing-systems-and-evaluation-together/) (2026)
+
+### GraphRAG papers, posts, and implementation
+
+- Edge et al.: [From Local to Global: A Graph RAG Approach to Query-Focused Summarization](https://arxiv.org/abs/2404.16130) (arXiv, 2024; figures in this essay are from v2, 2025)
+- Microsoft Research: [GraphRAG: New tool for complex data discovery now on GitHub](https://www.microsoft.com/en-us/research/blog/graphrag-new-tool-for-complex-data-discovery-now-on-github/) (Microsoft Research Blog, 2024)
+- Edge, Trinh & Larson: [LazyGraphRAG: Setting a new standard for quality and cost](https://www.microsoft.com/en-us/research/blog/lazygraphrag-setting-a-new-standard-for-quality-and-cost/) (Microsoft Research Blog, 2024)
+- Edge et al.: [BenchmarkQED: Automated benchmarking of RAG systems](https://www.microsoft.com/en-us/research/blog/benchmarkqed-automated-benchmarking-of-rag-systems/) (Microsoft Research Blog, 2025)
+- microsoft/graphrag: [Indexing Dataflow](https://microsoft.github.io/graphrag/index/default_dataflow/), [Indexing Methods](https://microsoft.github.io/graphrag/index/methods/), [Auto Prompt Tuning](https://microsoft.github.io/graphrag/prompt_tuning/auto_prompt_tuning/), [extract_graph.py](https://github.com/microsoft/graphrag/blob/main/packages/graphrag/graphrag/prompts/index/extract_graph.py), [community_report.py](https://github.com/microsoft/graphrag/blob/main/packages/graphrag/graphrag/prompts/index/community_report.py)
+- My earlier article: [GraphRAG in Depth: Retrieval-Augmented Generation with Knowledge Graphs](/en/blog/graphrag)
+
+### Comparisons and evaluations of graph-based RAG
+
+- Han et al.: [RAG vs. GraphRAG: A Systematic Evaluation and Key Insights](https://arxiv.org/abs/2502.11371) (KDD 2026)
+- Xiang et al.: [When to use Graphs in RAG: A Comprehensive Analysis for Graph Retrieval-Augmented Generation](https://arxiv.org/abs/2506.05690) (arXiv, 2025)
+- Zhou et al.: [In-depth Analysis of Graph-based RAG in a Unified Framework](https://arxiv.org/abs/2503.04338) (PVLDB 18(13), 2025)
+- Zeng et al.: [How Significant Are the Real Performance Gains? An Unbiased Evaluation Framework for GraphRAG](https://arxiv.org/abs/2506.06331) (arXiv, 2025)
+- Wang et al.: [WildGraphBench: Benchmarking GraphRAG with Wild-Source Corpora](https://arxiv.org/abs/2602.02053) (arXiv, 2026)
+- Chen et al.: [Is GraphRAG Needed? From Basic RAG to Graph-/Agentic Solutions with Context Optimization](https://arxiv.org/abs/2606.25656) (ACL 2026 GEM Workshop)
+- Hossain & Sarıyüce: [Core-based Hierarchies for Efficient GraphRAG](https://arxiv.org/abs/2603.05207) (KDD 2026)
+
+### Building graphs and choosing structures
+
+- Gutiérrez et al.: [HippoRAG: Neurobiologically Inspired Long-Term Memory for Large Language Models](https://arxiv.org/abs/2405.14831) (NeurIPS 2024)
+- Gutiérrez et al.: [From RAG to Memory: Non-Parametric Continual Learning for Large Language Models](https://arxiv.org/abs/2502.14802) (ICML 2025)
+- Sarthi et al.: [RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval](https://arxiv.org/abs/2401.18059) (ICLR 2024)
+- Guo et al.: [LightRAG: Simple and Fast Retrieval-Augmented Generation](https://arxiv.org/abs/2410.05779) (Findings of EMNLP 2025)
+- Huang et al.: [KET-RAG: A Cost-Efficient Multi-Granular Indexing Framework for Graph-RAG](https://arxiv.org/abs/2502.09304) (arXiv, 2025)
+- Mo et al.: [KGGen: Extracting Knowledge Graphs from Plain Text with Language Models](https://arxiv.org/abs/2502.09956) (NeurIPS 2025)
+- Li et al.: [StructRAG: Boosting Knowledge Intensive Reasoning of LLMs via Inference-time Hybrid Information Structurization](https://arxiv.org/abs/2410.08815) (ICLR 2025)
+
+### Iterative retrieval, agentic search, and long context
+
+- Trivedi et al.: [Interleaving Retrieval with Chain-of-Thought Reasoning for Knowledge-Intensive Multi-Step Questions](https://arxiv.org/abs/2212.10509) (ACL 2023)
+- Jeong et al.: [Adaptive-RAG: Learning to Adapt Retrieval-Augmented Large Language Models through Question Complexity](https://arxiv.org/abs/2403.14403) (NAACL 2024)
+- Jin et al.: [Search-R1: Training LLMs to Reason and Leverage Search Engines with Reinforcement Learning](https://arxiv.org/abs/2503.09516) (COLM 2025)
+- Li et al.: [Retrieval Augmented Generation or Long-Context LLMs? A Comprehensive Study and Hybrid Approach](https://arxiv.org/abs/2407.16833) (EMNLP 2024 Industry Track)
+- Li et al.: [LaRA: Benchmarking Retrieval-Augmented Generation and Long-Context LLMs](https://arxiv.org/abs/2502.09977) (ICML 2025)
+
+### Datasets and theory on the limits of retrieval
+
+- Malaviya et al.: [QUEST: A Retrieval Dataset of Entity-Seeking Queries with Implicit Set Operations](https://arxiv.org/abs/2305.11694) (ACL 2023)
+- Weller, Lawrie & Van Durme: [NevIR: Negation in Neural Information Retrieval](https://arxiv.org/abs/2305.07614) (EACL 2024)
+- Weller et al.: [On the Theoretical Limitations of Embedding-Based Retrieval](https://arxiv.org/abs/2508.21038) (ICLR 2026)
+
+### Databases
+
+- Harinarayan, Rajaraman & Ullman: [Implementing Data Cubes Efficiently](https://doi.org/10.1145/233269.233333) (SIGMOD 1996)
+- Chaudhuri & Narasayya: [An Efficient, Cost-Driven Index Selection Tool for Microsoft SQL Server](https://www.vldb.org/conf/1997/P146.PDF) (VLDB 1997)
