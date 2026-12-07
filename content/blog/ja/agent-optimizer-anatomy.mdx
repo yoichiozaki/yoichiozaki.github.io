@@ -1,0 +1,308 @@
+---
+title: "Agent Optimizer は結局なにを、どうやって実現しているのか —— ホスト型エージェントの内側から観測する"
+date: "2026-12-07"
+description: "Microsoft Foundry の Agent Optimizer は、評価を回してエージェントの指示文、ツールの説明、スキル、モデルを書き換える。その説明は Learn の 6 ページと公式ブログ 4 本に散らばり、ページの間で食い違ってもいる。経費精算を審査するホスト型エージェントを作り、最適化がエージェントに何を何件どの順で投げるか、候補の設定がどう届くか、何がどう書き換わるか、3 つの役割のモデルがいくら使うかを、エージェントの側から記録して解剖する。（下書き）"
+tags: ["Microsoft Foundry", "Agent Optimizer", "AI Agents", "Hosted Agents", "Prompt Optimization", "GEPA"]
+---
+
+{/* DRAFT: 観測の章（第 4〜8 章）とまとめは、実験のデータが出てから書く。英語版は日本語版が固まってから作る。 */}
+
+## はじめに —— 公式の説明は 1 本の筋になっていない
+
+Microsoft Foundry の Agent Optimizer は、エージェントにデータセットのタスクを解かせて採点し、その結果を見て指示文、ツールの説明、スキル、使うモデルの候補を作り直す機能である（[概要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)）。プロンプトエージェントはポータルから、ホスト型エージェントは Azure Developer CLI（azd）から使える。
+
+使う前に仕組みを知ろうとすると、説明が Learn の 6 ページと公式ブログ 4 本に散らばっていることに気づく。しかも同じことについての記述がページによって違う。たとえば、候補の設定がエージェントにどう渡されるかについて、Learn は環境変数 `OPTIMIZATION_CONFIG` だと書き、公式サンプルの README は `OPTIMIZATION_CANDIDATE_ID` だと書き、パッケージのソースのコメントは前者を「廃止予定」としている。評価の設定ファイル `eval.yaml` は、あるページでは設定の中心として説明され、別のページでは非対応と書かれている。
+
+本稿では、経費精算の申請を審査するホスト型エージェントを実際に作り、Agent Optimizer で改善する。その裏で何が起きているかを、エージェントのコードから観測できる範囲で記録し、公式の説明と突き合わせる。明らかにしたいのは次の 5 つである。
+
+1. 最適化はエージェントに何を、何件、どの順で投げているか。「まず少数の事例で試し、見込みのある候補だけ全件で評価する」は本当に起きているか
+2. 候補の設定はどうやってエージェントに届くのか。`load_config()` はどの経路で何を読み、候補ごとに別のバージョンが立ち上がるのか
+3. 何がどう書き換わったか。指示文、ツールの説明、スキルの差分と、変更の理由として示されるもの
+4. エージェント、採点、反省の 3 つの役割のモデルが何回呼ばれ、いくらかかったか。公式の見積もり式との差
+5. 改善は、最適化に見せていないデータでも残るか
+
+主役は観測した事実で、性能の比較は脇役である。本文では、公式の資料に書いてあることには出典を付け、手元で観測したことは「観測では」、筆者の推測は「〜と考える」と書き分ける。公開されているソースコードと API の定義から読み取れることは「コード上は」と書く。
+
+> 2026 年 12 月時点の情報である。Agent Optimizer は変化の速い機能で、CLI は azd 1.40.1 と `microsoft.foundry` 拡張 1.3.0、パッケージは `azure-ai-agentserver-optimization` 1.0.0b1 を使った。
+
+## 1. 公式の説明を 1 枚にまとめる
+
+この章は公式の資料に書いてあることだけをまとめる。
+
+### 1.1 何を書き換えるのか
+
+ホスト型エージェントでは、エージェントのコードが起動時に `load_config()` を呼び、指示文、ツールの定義、スキル、モデル名を受け取る。最適化はこの設定を書き換えた候補を作る。対象は 4 つで、ホスト型では設定ファイルがあるかどうかで自動的に有効になる（[概要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)、[実行と設定](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)）。
+
+| 対象 | 書き換えるもの | ホスト型で有効になる条件 |
+|---|---|---|
+| 指示文 | システムプロンプト | `instructions.md` がある |
+| スキル | 各スキルの本文（目的は保つ） | `skills/` に `SKILL.md` がある |
+| ツール | 関数とパラメーターの説明（型・既定値・必須の指定は変えない） | `tools.json` がある |
+| モデル | 候補のモデルで動かし、品質と費用で比べる | 候補のモデルを指定する |
+
+役割の違うモデルが 3 つ出てくる。タスクを解く**エージェントのモデル**、回答を採点する**評価のモデル**、候補を作る**最適化のモデル**である。最適化のモデルは gpt-5 系か DeepSeek のどれかに限られる（[概要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)、[Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)）。
+
+### 1.2 評価して、作り直して、また評価する
+
+流れは次のとおりである（[概要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)、[費用](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)）。
+
+1. ベースラインのエージェントにデータセットの全タスクを解かせ、評価のモデルが採点する
+2. 最適化のモデルが結果を読み、弱いところを直した候補を作る
+3. 候補でも同じデータセットを解かせて採点する
+4. 2 と 3 を繰り返し、合成スコアで順位を付ける
+
+合成スコアは、評価器ごとの点数を 0〜1 に揃えて平均した値である。差が 0.03 未満なら誤差、0.03〜0.10 なら中程度の改善と読むよう案内されている（[概要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)）。公式ブログは、この値が合格したタスクの割合ではないと注意している（[Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)）。
+
+候補を作るのは「反省役（reflector）」と呼ばれるモデルで、失敗したトレースを読んで原因を考え、狙いを絞った変更を提案する。開発チームは、結果を最も大きく左右したのはこの反省役の性能で、エージェント自身のモデルよりも効いたと書いている（[Bhaduria ほか 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)）。反省役に何を見せるかも効く。計算ツールの説明をわざと壊した実験では、評価器が理由欄にツールの呼び出し記録を入れたときだけ正答率が 1.5% から 98.5% に上がり、入れないと 1.5% のままだった（[Komma ほか 2026b](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/six-lessons-for-reliable-agent-optimizer-gains-on-harder-agents/4551357/)）。
+
+### 1.3 少数で試し、見込みのある候補だけを全件で評価する
+
+公式ブログには、探索の進め方が 1 段落だけ書かれている。各ラウンドで候補の変更を少数の事例で試し、見込みのある候補だけを全件の評価に進める。こうして費用を抑える。強い候補を、それぞれ別の事例で勝っているものも含めてパレートフロンティアとして保ち、次の候補はそこから引く（[Komma ほか 2026a](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/from-good-to-great-we-put-agent-optimizer-to-the-test-in-microsoft-foundry/4543982)）。同じ記事は、この反省に基づく最適化の例として GEPA を挙げている。
+
+GEPA（[Agrawal ほか 2026](https://arxiv.org/abs/2507.19457)）の手順は次のとおりである。訓練データを、反省に使う集合と、候補を比べる集合（パレート集合）に分ける。毎回、パレートフロンティアから親の候補を確率的に選び、反省用の集合から小さなバッチ（論文の実験では 3 件）を取り出して親に解かせる。その記録と評価のフィードバックを反省役に読ませて子の候補を作り、同じバッチで親と子を比べる。子が上回ったときだけ、パレート集合の全件で評価して候補の集まりに加える。
+
+一方、費用のページの説明と見積もり式には、この「少数で試す」段階が出てこない。候補ごとに同じデータセットの全行で評価する、という書き方である（[費用](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)）。
+
+### 1.4 候補の設定はどう届くのか
+
+`load_config()` は次の順で設定を探し、最初に見つかったものを返す（[optimizer-ready](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/make-agent-optimizer-ready)）。
+
+| 優先順 | 置き場所 | 環境変数 |
+|---|---|---|
+| 1 | JSON 文字列 | `OPTIMIZATION_CONFIG` |
+| 2 | 最適化サービスの Resolver API | `OPTIMIZATION_CANDIDATE_ID` と `OPTIMIZATION_RESOLVE_ENDPOINT` |
+| 3 | ローカルのディレクトリー | `OPTIMIZATION_LOCAL_DIR`（既定は `.agent_configs/`） |
+| 4 | なし | `None` を返す |
+
+同じページは、最適化の最中は最適化サービスが `OPTIMIZATION_CONFIG` に候補の設定を入れると書く。クイックスタートの CLI の出力例には「最適化は候補をドラフト版のエージェントとして作る」とある（[クイックスタート](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)）。勝った候補を採用するときは、`azd ai agent optimize apply` が候補の設定を `.agent_configs/<候補 ID>/` に書き出し、`azure.yaml` の環境変数に候補 ID を足す。そのあと `azd deploy` で配置し直す。
+
+### 1.5 費用の見積もり
+
+費用は、エージェントの実行、採点、反省の 3 層に分けて見積もられる。1 回の呼び出しのトークン数は固定の想定値を使う（[費用](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)）。
+
+| 層 | 入力トークン | 出力トークン | 価格を当てるモデル |
+|---|---|---|---|
+| エージェントの実行 | 2,000 | 400 | エージェントのモデル |
+| 採点 | 3,000 | 120 | 評価のモデル |
+| 反省 | 6,000 | 2,000 | 最適化のモデル |
+
+例として、候補 2 つ、データ 20 行、評価器 2 つなら、エージェントの実行が (1 + 2) × 20 = 60 回、採点が 120 回、反省が 12 回と見積もられる。反省の回数は「最適化のアルゴリズムが決める」とだけ書かれている。ホスト型では事前の見積もりがポータルに表示されず、事後のトークン量も、エージェントが応答に使用量を含めたときしか記録されない。
+
+### 1.6 見せていないデータでも改善は残るか
+
+クイックスタートの最後の手順は、最適化に使ったのと同じ評価をもう一度回して改善を確かめる、というものである（[クイックスタート](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)）。公式ブログは、これは未見のデータでの確認にはならないと明言し、別に取っておいたデータで比べるよう勧めている（[Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)）。開発チームも、評価セットでは通るが評価セットの外で退行する変更を反省役が提案した例があると書いている（[Bhaduria ほか 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)）。
+
+## 2. コードと API の定義から読めること
+
+動かす前に、公開されているコードを読んで分かることを整理しておく。読んだのは、`load_config()` を提供する [azure-ai-agentserver-optimization](https://pypi.org/project/azure-ai-agentserver-optimization/) 1.0.0b1 のソース、最適化ジョブの API を定義する `azure-ai-projects` 2.11.0、azd の拡張機能 `azure.ai.agents` 1.3.0 のソース（[Azure/azure-dev](https://github.com/Azure/azure-dev)）である。
+
+### 2.1 load_config() の中身
+
+コード上は、解決の順序は 1.4 節の表のとおりだが、細部がいくつか分かる。
+
+- 1 番目の `OPTIMIZATION_CONFIG` について、コメントは「評価中の一時的なエージェントバージョンが使う。この経路は廃止予定」と書いている。
+- 2 番目の Resolver API は、`OPTIMIZATION_RESOLVE_ENDPOINT` に `/candidates/<候補 ID>/config` を足した URL から設定を取り、スキルのファイルも取ったうえで、ローカルの `.agent_configs/<候補 ID>/` に書き出す。API のバージョンは `2025-11-15-preview` である。取得に失敗すると例外が上がり、エージェントは起動しない。
+- 3 番目のローカル読み込みでは、`OPTIMIZATION_CANDIDATE_ID` が指すフォルダーがなければ、警告を出すだけで `baseline/` を読む。勝った候補を適用して配置したつもりでも、フォルダーがデプロイ物に入っていなければ、ベースラインのまま動くことになる。
+
+### 2.2 スキルの本文はどこで読まれるのか
+
+`OptimizationConfig.compose_instructions()` は、指示文の末尾にスキルの名前と説明の一覧を足すだけで、本文は足さない。さらに、ローカルのディレクトリーから読んだ場合は `config.skills` が空のままで、スキルのディレクトリーの場所だけが入る。Learn の完全な例は `load_skills_from_dir()` で読み込み直しているが、公式サンプルの `main.py` はそうしていない。コード上は、公式サンプルのベースラインではスキルの一覧がプロンプトに入らず、候補が JSON や Resolver で届いたときだけ一覧が入る。
+
+本文を最適化しても、エージェントのコードが本文を読む手段を用意していなければ、モデルの振る舞いは変わらない。今回のエージェントは、スキルの一覧をプロンプトに入れたうえで、本文を読むツール `load_skill` を持たせた。
+
+### 2.3 ツールの説明はどこまで反映されるのか
+
+`OptimizationConfig.apply_tool_descriptions()` は、README には関数とパラメーターの説明を反映すると書かれているが、1.0.0b1 のコードは関数の説明しか書き換えない。パラメーターの説明を最適化しても、この関数経由では反映されない。今回のエージェントは `tool_definitions` をそのままモデルに渡す。
+
+設定ファイル `metadata.yaml` のツールのキーは、Learn では `tools_file` だが、パッケージが読むのは `tool_file` だけで、知らないキーは無視される。azd は `tool_file` を優先し、古い `tools_file` も読む。Learn の例のとおり `tools_file` と書いても、パッケージは既定のファイル名 `tools.json` を読むので、ファイル名を変えない限り問題は表に出ない。
+
+### 2.4 API が返すもの
+
+最適化ジョブの API（バージョン `v1`）の定義には、公式ページに出てこない情報が多い。
+
+- 候補の状態は `generating`（変更を提案し、screening している）、`evaluating`（受理された候補を full evaluation している）、`completed` と進む。
+- `max_candidates` は「full evaluation する候補の上限」で、省略すると 1 になる。実行と設定のページは既定値を 5 と書いている。
+- `validation_set` は full evaluation に使う、取っておいたデータである。省略すると訓練用のデータが兼ねる。
+- 終了理由には、正常終了のほかに `budget_exhausted`（評価呼び出しの予算を使い切った）と `candidate_screening_stalled`（screening に落ちる候補が続いた）がある。
+- 候補ごとに、作った理由（`rationale`）、付属のファイル（例: `trace_analysis`）、評価に使ったエージェントのバージョン、評価ランの ID、1 タスクあたりの平均トークン数が返る。
+- ジョブには、層とモデルごとのトークン数と呼び出し回数、作業の記録（`activity_progress`）が付く。
+- ジョブを作らずに、呼び出し回数と費用の幅だけを返す見積もりの API（`agent_optimization_jobs:estimate`）がある。
+
+azd のリクエストの型には、screening に使う件数（`candidate_screening_data_sample_size`）と、screening の不合格が何回続いたら止めるか（`max_consecutive_failed_candidate_screens`）もある。少数で試してから全件で評価するという流れは、API の言葉にもなっている。何件で試し、どの行を使うのかは、動かして確かめるしかない。
+
+## 3. 実験装置
+
+### 3.1 題材 —— 経費精算の一次審査
+
+架空の会社の経費精算の申請を審査するエージェントを作った。申請 ID を受け取り、ツールで申請の内容、申請者の役職、規程を調べ、判定、違反のある明細、精算できる金額、承認者の 4 つを答える。正解は規程から機械的に決まるので、採点にモデルの判断が入らない。
+
+規程は、税込と税抜の区別、外貨の換算、1 人あたりの金額、役職ごとの上限、承認者の決め方を組み合わせたものにした。
+
+| 規程 | 内容 |
+|---|---|
+| 申請期限 | 利用日から 60 日以内 |
+| 領収書 | 税込 5,000 円以上の明細に必要（外貨は円に換算してから比べる） |
+| 外貨 | 利用日の社内レートで換算し、1 円未満を切り捨てる |
+| 上限との比較 | 原則として税抜金額で比べる |
+| 交通費 | タクシーは 22:00〜翌 4:59 か、決められた理由があるときだけ |
+| 宿泊費 | 1 泊の税抜上限は一般・主任 10,000 円、課長以上 13,000 円 |
+| 交際費 | 社外の参加者が必要。1 人あたり税抜 10,000 円まで |
+| 会議費 | 社内の参加者だけ。1 人あたり税抜 3,000 円まで |
+| 消耗品費 | 税込 30,000 円以上は資産購入申請が必要（ここだけ税込で比べる） |
+| 承認者 | 3 万円以下は課長、10 万円以下は部長、それを超えると本部長。申請者が同じ役職以上なら 1 つ上 |
+
+規程の文面と正解の計算は、1 つのモジュールから作っている。エージェントがツールで読む文面と、採点の基準がずれることはない。
+
+### 3.2 ツールはすべて読み取り専用のモック
+
+評価の最中、ツールは本当に実行される（[概要](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)）。ツールは 5 つで、どれもコンテナに同梱した JSON を読んで返すだけである。
+
+| ツール | 返すもの |
+|---|---|
+| `get_expense_report` | 申請の明細 |
+| `get_employee` | 申請者の所属と役職 |
+| `get_common_rules` | 共通のルール |
+| `get_expense_policy` | 経費区分ごとの規程 |
+| `get_exchange_rate` | 外貨の社内換算レート |
+
+### 3.3 ベースラインはわざと壊さない
+
+指示文とツールの説明は、開発者が最初に書く程度の素直なものにした。指示文は、役割、ツールで規程を確かめること、規程にないことは推測しないこと、最後に 4 行の形式で答えることだけを書いている。ツールの説明も「経費区分ごとの規程を取得する。」のような 1 文である。
+
+```markdown
+あなたは株式会社コントソ経理部で、経費精算の一次審査を担当するアシスタントです。
+
+申請 ID を受け取ったら、ツールで申請の内容、申請者、経費の規程を確認し、規程に照らして明細を 1 件ずつ審査してください。規程に書かれていないことは推測で決めないでください。
+```
+
+スキルは 2 つで、本文は 1 行ずつしかない。改善の余地は、指示文を削って作るのではなく、データの側の難しさで作った。税抜と税込の境目、消耗品費だけが税込で比べる例外、日付の境界、外貨換算後の領収書の要否などである。
+
+### 3.4 データ
+
+25 種類のシナリオを作り、訓練用に 25 行、検証用に 12 行、未見の確認用（以下、ホールドアウト）に 25 行を用意した。どの集合にも、承認されるべき申請と差し戻されるべき申請が入っている。行の名前は `train-01` のように中身と無関係にし、シナリオの名前が最適化側に漏れないようにした。
+
+### 3.5 評価器
+
+評価器は、行ごとの基準（criteria）を合否で採点する組み込みの `builtin.task_adherence` を 1 つだけ使う。各行には「最終回答の『判定』が『差戻し』であること」のような具体的な基準を 4 つ付けた。これとは別に、エージェントの回答を手元のコードで機械的に採点し、評価のモデルの採点とどれだけ一致するかも確かめる。
+
+### 3.6 観測の仕掛け
+
+エージェントのコードに、次のイベントを 1 行の JSON で記録する仕掛けを入れた。
+
+| イベント | いつ | 主な中身 |
+|---|---|---|
+| `process_start` | プロセスの起動時 | 環境変数の名前一覧、`OPTIMIZATION_*` と `FOUNDRY_AGENT_*` の値、設定ディレクトリーの中身 |
+| `resolver_http` | `load_config()` の中 | Resolver API への HTTP 呼び出しの URL と応答 |
+| `config_loaded` | `load_config()` の直後 | どこから読んだか、指示文・ツール・スキルのハッシュと全文 |
+| `http_request` | 依頼の受信時 | ヘッダー（認証以外） |
+| `model_call` / `tool_call` / `skill_load` | 処理の途中 | トークン数、ツールの引数と結果、読んだスキル |
+| `request_end` | 依頼の終わり | 最終回答、トークン数の合計 |
+
+送り先は、Foundry プロジェクトにつないだものとは別の Application Insights にした。最適化サービスがプロジェクトのトレースを反省に使う場合に、観測用の詳細なログが反省役の入力に混ざらないようにするためである。
+
+設定には、指示文、ツールの定義、スキルのそれぞれについてハッシュを付ける。エージェントが受け取った設定と、API から取った候補の設定を、このハッシュで突き合わせる。ツールについては説明文を除いた部分のハッシュも取り、スキーマが変わったかどうかを確かめる。
+
+### 3.7 反省役に何が見えているかを、目印で確かめる
+
+反省役のプロンプトは外から見えない。そこで、出どころの違う 4 か所に、それぞれにしか現れない目印の文字列を入れた。
+
+| 置き場所 | 目印の例 |
+|---|---|
+| 依頼の本文 | 受付番号 `R-261354` |
+| ツールの返り値 | 規程の注記 `KX-0412`、規程の番号 `E-13` |
+| 正解（`ground_truth`） | `経費規程 第12条（交際費）` |
+| 採点の基準（`criteria`） | `照合項目 CK-01` |
+
+最適化が作った指示文、スキル、ツールの説明、変更の理由に目印が現れれば、その出どころが反省役に見えていたと言える。エージェントの最終回答に目印が出ていないことも確かめ、回答を経由した漏れと区別する。現れなかったとしても、見えていなかったとは言い切れない。
+
+### 3.8 実行の条件
+
+{/* TODO: 実行後に確定する */}
+
+- エージェントのモデルは gpt-4.1-mini（temperature 0）、評価のモデルは gpt-5.4-mini、最適化のモデルは gpt-5.4
+- Run A: 訓練用と検証用のデータを分けて渡す。対象は指示文・ツール・スキル。候補の上限 3、エージェントの同時実行 1
+- Run B: クイックスタートと同じ手順で、データセット 1 つを訓練と検証に兼用する
+
+## 4. 観測 1 —— 何を、何件、どの順で投げたか
+
+{/* TODO: Run A / Run B のタイムライン。ベースラインの全件評価、screening、full evaluation の判定。見積もり API・静的な式との回数の比較 */}
+
+## 5. 観測 2 —— 候補の設定はどう届いたか
+
+{/* TODO: 環境変数、load_config() の source、Resolver の呼び出し、エージェントのバージョンとプロセスの数、一時版の後片付け */}
+
+## 6. 観測 3 —— 何がどう書き換わったか
+
+{/* TODO: 指示文・ツール・スキルの差分、rationale と trace_analysis、スキーマの変化、新しいスキルの有無、プロンプトの伸び */}
+
+## 7. 観測 4 —— 3 つの役割のモデルの呼び出しと費用
+
+{/* TODO: 層×モデルの回数・トークン・金額。見積もり API、静的な式、実測を並べる */}
+
+## 8. 観測 5 —— 見せていないデータで改善は残ったか
+
+{/* TODO: ホールドアウト 25 行 × 3 回、ベースラインと勝者 */}
+
+## 9. エージェントの側から見えないもの
+
+次のものは、エージェントのコードからは見えない。
+
+- 反省役のプロンプトと、反省役に渡される入力の全体
+- 組み込み評価器が評価のモデルに渡すプロンプト
+- パレートフロンティアの中身と、親の候補の選び方
+- screening に使う事例の選び方と、候補を受理する基準
+- 評価呼び出しの予算の大きさ
+
+{/* TODO: 目印（3.7 節）と rationale・activity_progress から言えた範囲を書く */}
+
+## 10. ドキュメントの食い違い
+
+確認したのは 2026 年 12 月 7 日である。正とするのは、最新の Learn と、手元で実行した azd 1.40.1（`microsoft.foundry` 1.3.0）の `--help` と、パッケージのコードである。
+
+| 項目 | 一方の記述 | もう一方の記述 | 手元で確かめた結果 |
+|---|---|---|---|
+| `azd ai agent eval` | 公式ブログ 2 本と実行と設定のページが使う | クイックスタートとデータセットのページは非推奨と書く | 非推奨。移行の案内を出すだけ |
+| `eval.yaml` | 実行と設定のページでは設定の中心。概要ではモデル選択を eval.yaml で指定する | クイックスタートとデータセットのページは非対応と書く | 非対応。`--config` は最適化リクエストのファイルで、モデル探索は `--target-model` |
+| 候補の届け方 | optimizer-ready: `OPTIMIZATION_CONFIG` | パッケージのコメント: 廃止予定。サンプルの README: `OPTIMIZATION_CANDIDATE_ID` | 第 5 章 |
+| `max_candidates` の既定値 | 実行と設定のページ: 5 | API の定義: 1 | サービス側の既定値（help） |
+| 候補 2 つの所要時間 | クイックスタート: 15〜20 分 | 実行と設定のページ: 5〜10 分 | 第 4 章 |
+| ツールのスキーマ | 概要と API の定義: 変えない | 実行と設定のページ: enum や必須の指定を足す | 第 6 章 |
+| スキル | 概要と公式ブログ: 既存スキルの改善 | optimizer-ready と API の定義: 新しいスキルも作る | 第 6 章 |
+| metadata.yaml のキー | Learn: `tools_file` | パッケージ: `tool_file` だけを読む | 2.3 節 |
+| パラメーター説明の反映 | パッケージの README: 反映する | パッケージのコード: 関数の説明だけ | 2.3 節 |
+| 拡張機能の名前 | Learn の一部: `azure.ai.agents` | クイックスタート: `microsoft.foundry` | `microsoft.foundry` が `azure.ai.agents` などを束ねる |
+| 提供状況 | 公式ブログ（12 月）: 一般提供済み | クイックスタート: 許可リストが必要。サンプル: 申込制のプレビュー | — |
+| `init` のフラグ | サンプルと公式ブログ: `-m` | クイックスタート: `-t` | `-m` は非推奨 |
+
+## 11. まとめ
+
+{/* TODO */}
+
+## 参考文献
+
+### Microsoft Learn
+
+- [Agent optimizer in Foundry Agent Service overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)
+- [Agent optimizer cost and token usage overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)
+- [Quickstart: Optimize a hosted agent](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)
+- [Make your hosted agent optimizer-ready](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/make-agent-optimizer-ready)
+- [Create an evaluation dataset and evaluators for the agent optimizer](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/create-optimizer-dataset)
+- [Optimize agent instructions, skills, tools, and models](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)
+
+### 公式ブログ
+
+- Bhaduria, Quintanilla & Sathe: [The agent optimization loop and how we built it in Foundry](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)（2026-06-02）
+- Komma et al.: [From Good to Great: We Put Agent Optimizer to the Test in Microsoft Foundry](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/from-good-to-great-we-put-agent-optimizer-to-the-test-in-microsoft-foundry/4543982)（2026-08-07）
+- Komma et al.: [Six Lessons for Reliable Agent Optimizer Gains on Harder Agents](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/six-lessons-for-reliable-agent-optimizer-gains-on-harder-agents/4551357/)（2026-09-01）
+- Masina: [Agent Optimizer in Microsoft Foundry: From Evaluation to a Better Agent](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)（2026-12-02）
+
+### 論文
+
+- Agrawal et al.: [GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning](https://arxiv.org/abs/2507.19457)（ICLR 2026）
+
+### コード
+
+- [azure-ai-agentserver-optimization](https://pypi.org/project/azure-ai-agentserver-optimization/)（1.0.0b1）と [Azure/azure-sdk-for-python](https://github.com/Azure/azure-sdk-for-python/tree/main/sdk/agentserver/azure-ai-agentserver-optimization)
+- [Azure/azure-dev](https://github.com/Azure/azure-dev)（`cli/azd/extensions/azure.ai.agents`）
+- [optimization-customer-support](https://github.com/microsoft-foundry/foundry-samples/tree/main/samples/python/hosted-agents/bring-your-own/responses/optimization-customer-support)（公式サンプル）
+- [agent-optimizer-anatomy](https://github.com/yoichiozaki/agent-optimizer-anatomy)（本稿の実験一式）
