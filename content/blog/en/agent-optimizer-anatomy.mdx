@@ -1,0 +1,644 @@
+---
+title: "What Agent Optimizer actually does, and how: observing it from inside a hosted agent"
+date: "2026-12-07"
+description: "Microsoft Foundry's Agent Optimizer runs evaluations and rewrites an agent's instructions, tool descriptions, skills, and model. I built a hosted agent that reviews expense reports, put it through the optimizer, and recorded from the agent's side what was sent and in what order, how candidate configurations arrived, what was rewritten, what the judge saw, and what it cost, then checked it all against the official documentation."
+tags: ["Microsoft Foundry", "Agent Optimizer", "AI Agents", "Hosted Agents", "Prompt Optimization", "GEPA"]
+---
+
+## Introduction: the official explanation does not form one story
+
+Agent Optimizer in Microsoft Foundry has an agent solve the tasks in a dataset, scores the results, and uses them to produce candidate instructions, tool descriptions, skills, and models ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)). Prompt agents use it from the portal; hosted agents use it from the Azure Developer CLI (azd).
+
+If you try to learn how it works before using it, you find the explanation spread over six Learn pages and four official blog posts, and the pages disagree with each other. On how a candidate's configuration reaches the agent, Learn says it arrives in the environment variable `OPTIMIZATION_CONFIG`, the README of the official sample says `OPTIMIZATION_CANDIDATE_ID`, and a comment in the package source calls the former deprecated. The evaluation file `eval.yaml` is the center of configuration on one page and unsupported on another.
+
+I built a hosted agent that reviews expense reports and improved it with Agent Optimizer. I recorded what happened behind the scenes, as far as the agent's own code can see it, and checked it against the official explanation. Five questions drove the work:
+
+1. What does the optimizer send to the agent, how many times, and in what order? Does "try a change on a few examples, then fully evaluate only the promising candidates" really happen?
+2. How does a candidate's configuration reach the agent? Which path does `load_config()` take, what does it read, and does each candidate get its own agent version?
+3. What was rewritten, and how? The diffs of instructions, tool descriptions, and skills, and whatever is given as the reason for each change.
+4. How many times was each of the three model roles (agent, judge, reflector) called, and what did it cost, compared with the official estimate?
+5. Does the improvement hold on data the optimizer never saw?
+
+Running it raised one more question: what does the judge look at when it scores? The optimizer tries to raise that score, so what the judge can see decides what gets "improved" (chapter 6).
+
+Observed facts are the point here; performance comparisons are secondary. Statements from official material carry a citation. What I observed is stated as an observation, and my own inferences are hedged with "probably", "I think", or "appears to". What I read in public source code and API definitions is introduced with "in the code".
+
+> This reflects December 2026. Agent Optimizer changes quickly. I used azd 1.40.1 with the `microsoft.foundry` extension 1.3.0, and the package `azure-ai-agentserver-optimization` 1.0.0b1.
+
+## 1. The official explanation on one page
+
+This chapter summarizes only what the official material says.
+
+### 1.1 What gets rewritten
+
+In a hosted agent, the agent's code calls `load_config()` at startup and receives instructions, tool definitions, skills, and a model name. The optimizer produces candidates that change this configuration. There are four targets; for hosted agents each one is enabled automatically when its file exists ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [run and configure](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)).
+
+| Target | What changes | Enabled for hosted agents when |
+|---|---|---|
+| Instructions | The system prompt | `instructions.md` exists |
+| Skills | The body of each skill (its purpose is kept) | `skills/` contains `SKILL.md` |
+| Tools | Function and parameter descriptions (types, defaults, and required fields stay) | `tools.json` exists |
+| Model | Runs the candidate model and compares quality and cost | Candidate models are specified |
+
+Three models with different roles are involved: the **agent model** that solves the tasks, the **evaluation model** that scores the answers, and the **optimization model** that produces candidates. The optimization model must be from the gpt-5 family or DeepSeek ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)).
+
+### 1.2 Evaluate, rewrite, evaluate again
+
+The flow is as follows ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)).
+
+1. The baseline agent solves every task in the dataset, and the evaluation model scores it
+2. The optimization model reads the results and produces a candidate that fixes weak spots
+3. The candidate solves the same dataset and is scored
+4. Steps 2 and 3 repeat, and candidates are ranked by composite score
+
+The composite score normalizes each evaluator's score to 0–1 and averages them. A difference under 0.03 is to be read as noise, and 0.03–0.10 as a moderate improvement ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)). The official blog warns that this value is not the fraction of tasks that passed ([Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)).
+
+Candidates are produced by a model called the reflector. It reads failed traces, works out why they failed, and proposes targeted changes. The development team writes that the reflector's capability affected results more than anything else, more than the agent's own model ([Bhaduria et al. 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)). What the reflector is shown matters too. In an experiment where a calculator tool's description was deliberately broken, accuracy rose from 1.5% to 98.5% only when the evaluator put the tool-call record into its reason field; without it, accuracy stayed at 1.5% ([Komma et al. 2026b](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/six-lessons-for-reliable-agent-optimizer-gains-on-harder-agents/4551357/)).
+
+### 1.3 Try on a few, fully evaluate only the promising
+
+An official blog post spends one paragraph on how the search proceeds. In each round, candidate changes are tried on a few examples, and only promising candidates go on to a full evaluation, which keeps costs down. Strong candidates, including ones that win on different examples, are kept as a Pareto frontier, and the next candidate is drawn from it ([Komma et al. 2026a](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/from-good-to-great-we-put-agent-optimizer-to-the-test-in-microsoft-foundry/4543982)). The same post names GEPA as an example of such reflective optimization.
+
+GEPA ([Agrawal et al. 2026](https://arxiv.org/abs/2507.19457)) works like this. The training data is split into a set used for reflection and a set used to compare candidates (the Pareto set). Each iteration samples a parent candidate from the Pareto frontier, takes a small minibatch (three examples in the paper's experiments) from the reflection set, and has the parent solve it. The reflector reads those trajectories and the evaluation feedback and writes a child candidate, and parent and child are compared on the same minibatch. Only when the child does better is it evaluated on the whole Pareto set and added to the pool.
+
+The cost page and its estimation formula, on the other hand, never mention this "try on a few" step. They describe every candidate as evaluated on all rows of the same dataset ([costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)).
+
+### 1.4 How a candidate's configuration reaches the agent
+
+`load_config()` looks for configuration in this order and returns the first one it finds ([optimizer-ready](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/make-agent-optimizer-ready)).
+
+| Order | Source | Environment variables |
+|---|---|---|
+| 1 | A JSON string | `OPTIMIZATION_CONFIG` |
+| 2 | The optimization service's resolver API | `OPTIMIZATION_CANDIDATE_ID` and `OPTIMIZATION_RESOLVE_ENDPOINT` |
+| 3 | A local directory | `OPTIMIZATION_LOCAL_DIR` (default `.agent_configs/`) |
+| 4 | Nothing | Returns `None` |
+
+The same page says that during optimization the service puts the candidate's configuration into `OPTIMIZATION_CONFIG`. The sample CLI output in the quickstart says that optimization creates candidates as draft versions of the agent ([quickstart](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)). To adopt a winning candidate, `azd ai agent optimize apply` writes its configuration to `.agent_configs/<candidate ID>/` and adds the candidate ID to the environment variables in `azure.yaml`; `azd deploy` then deploys it.
+
+### 1.5 Cost estimates
+
+Costs are estimated in three layers: agent runs, scoring, and reflection. Each call is assumed to use a fixed number of tokens ([costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)).
+
+| Layer | Input tokens | Output tokens | Priced as |
+|---|---|---|---|
+| Agent run | 2,000 | 400 | The agent model |
+| Scoring | 3,000 | 120 | The evaluation model |
+| Reflection | 6,000 | 2,000 | The optimization model |
+
+For example, with two candidates, 20 rows, and two evaluators, the estimate is (1 + 2) × 20 = 60 agent runs, 120 scoring calls, and 12 reflection calls. The number of reflection calls is said to be "determined by the optimization algorithm". For hosted agents the portal shows no upfront estimate, and the token usage afterwards is recorded only if the agent includes usage in its responses.
+
+### 1.6 Does the improvement hold on unseen data?
+
+The last step of the quickstart checks the improvement by running the same evaluation used for optimization again ([quickstart](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)). An official blog post states plainly that this is not a test on unseen data and recommends comparing on data held out separately ([Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)). The development team also reports a case where the reflector proposed a change that passed on the evaluation set but regressed outside it ([Bhaduria et al. 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)).
+
+## 2. What the code and API definitions say
+
+Before running anything, here is what the public code shows. I read the source of [azure-ai-agentserver-optimization](https://pypi.org/project/azure-ai-agentserver-optimization/) 1.0.0b1, which provides `load_config()`; `azure-ai-projects` 2.11.0, which defines the optimization job API; and the source of the azd extension `azure.ai.agents` 1.3.0 ([Azure/azure-dev](https://github.com/Azure/azure-dev)).
+
+### 2.1 Inside load_config()
+
+In the code, the resolution order matches the table in section 1.4, with a few more details.
+
+- A comment on the first source, `OPTIMIZATION_CONFIG`, says it is used by temporary agent versions during evaluation and that this path is being deprecated.
+- The second source, the resolver API, fetches the configuration from `OPTIMIZATION_RESOLVE_ENDPOINT` plus `/candidates/<candidate ID>/config`, fetches the skill files too, and writes everything to the local `.agent_configs/<candidate ID>/`. The API version is `2025-11-15-preview`. If the fetch fails, an exception is raised and the agent does not start.
+- When reading locally, if the folder named by `OPTIMIZATION_CANDIDATE_ID` does not exist, it only logs a warning and reads `baseline/`. You can believe you deployed the winning candidate and still be running the baseline if the folder never made it into the deployment.
+
+### 2.2 Where skill bodies are read
+
+`OptimizationConfig.compose_instructions()` appends only a list of skill names and descriptions to the instructions, not the bodies. When the configuration comes from a local directory, `config.skills` also stays empty and only the skills directory is recorded. The complete example in Learn reloads the skills with `load_skills_from_dir()`, but the official sample's `main.py` does not. In the code, the official sample's baseline gets no skill list in its prompt, and gets one only when a candidate arrives as JSON or through the resolver.
+
+Optimizing a skill body changes nothing if the agent's code gives the model no way to read it. My agent puts the skill list in its prompt and has a `load_skill` tool that returns a body.
+
+### 2.3 How far tool descriptions are applied
+
+The README says `OptimizationConfig.apply_tool_descriptions()` applies function and parameter descriptions, but the 1.0.0b1 code rewrites only the function description. Optimized parameter descriptions are not applied through this function. My agent passes `tool_definitions` to the model as they are.
+
+The tools key in `metadata.yaml` is `tools_file` in Learn, but the package reads only `tool_file` and ignores unknown keys. azd prefers `tool_file` and still reads the older `tools_file`. Writing `tools_file` as Learn shows still works, because the package falls back to the default file name `tools.json`; the problem only surfaces if you rename the file.
+
+### 2.4 What the API returns
+
+The definition of the optimization job API (version `v1`) holds much that the official pages do not mention.
+
+- A candidate's status goes from `generating` (proposing a change and screening it) to `evaluating` (full evaluation of an accepted candidate) to `completed`.
+- `max_candidates` is the "maximum number of candidates to fully evaluate" and defaults to 1. The run-and-configure page says the default is 5.
+- `validation_set` is held-out data used for full evaluation. If it is omitted, the training data doubles as validation.
+- Besides normal completion, termination reasons include `budget_exhausted` (the evaluation call budget ran out) and `candidate_screening_stalled` (too many candidates in a row failed screening).
+- Each candidate carries the reason it was made (`rationale`), attached files (for example `trace_analysis`), the agent version used for evaluation, the evaluation run ID, and average tokens per task.
+- A job carries tokens and call counts per layer and model, and a work log (`activity_progress`).
+- An estimation API (`agent_optimization_jobs:estimate`) returns only call-count and cost ranges without creating a job.
+
+The request type in azd also has the number of examples used for screening (`candidate_screening_data_sample_size`) and how many failed screens in a row stop the search (`max_consecutive_failed_candidate_screens`). Trying a few before evaluating all is part of the API's vocabulary. How many, and which rows, can only be found by running it.
+
+## 3. The experiment
+
+### 3.1 The task: first-pass review of expense reports
+
+The agent reviews expense reports for a fictional company. Given a report ID, it uses tools to look up the report, the applicant's position, and the policy, and answers four things: the decision, the lines that violate the policy, the reimbursable amount, and the approver. The correct answer follows mechanically from the policy, so scoring needs no model judgment.
+
+The policy combines tax-included and tax-excluded amounts, currency conversion, per-person amounts, per-position caps, and approver rules.
+
+| Rule | Content |
+|---|---|
+| Deadline | Within 60 days of the date of use |
+| Receipts | Required for lines of JPY 5,000 or more including tax (foreign amounts are converted first) |
+| Foreign currency | Converted at the company rate of the date of use, truncated to whole yen |
+| Caps | Compared with the tax-excluded amount unless stated otherwise |
+| Transportation | Taxis only between 22:00 and 4:59, or for listed reasons |
+| Lodging | Nightly cap excluding tax: JPY 10,000 for staff and senior staff, JPY 13,000 for section managers and above |
+| Entertainment | Needs an outside attendee; up to JPY 10,000 per person excluding tax |
+| Meetings | Internal attendees only; up to JPY 3,000 per person excluding tax |
+| Supplies | JPY 30,000 or more including tax needs an asset purchase request (the only rule compared including tax) |
+| Approver | Up to JPY 30,000: section manager; up to JPY 100,000: department manager; above that: division head. One level up if the applicant is at or above that level |
+
+The policy text and the answer key are generated from one module, so the text the agent reads through its tools and the scoring rules cannot drift apart.
+
+### 3.2 All tools are read-only mocks
+
+Tools really run during evaluation ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)). There are five, and each just reads and returns JSON bundled with the container.
+
+| Tool | Returns |
+|---|---|
+| `get_expense_report` | The report's lines |
+| `get_employee` | The applicant's department and position |
+| `get_common_rules` | The common rules |
+| `get_expense_policy` | The policy for one expense category |
+| `get_exchange_rate` | The company exchange rate |
+
+### 3.3 The baseline is not broken on purpose
+
+The instructions and tool descriptions are as plain as what a developer would write first. The instructions give the role, say to check the policy with the tools, not to guess anything the policy does not say, and to end with four lines in a fixed format. Each tool description is one sentence, such as "Gets the policy for an expense category."
+
+```markdown
+あなたは株式会社コントソ経理部で、経費精算の一次審査を担当するアシスタントです。
+
+申請 ID を受け取ったら、ツールで申請の内容、申請者、経費の規程を確認し、規程に照らして明細を 1 件ずつ審査してください。規程に書かれていないことは推測で決めないでください。
+```
+
+(The agent works in Japanese. The instructions say: you are the first-pass expense reviewer at Contoso's accounting department; when you get a report ID, check the report, the applicant, and the policy with the tools, review each line against the policy, and do not guess anything the policy does not say.)
+
+There are two skills, each with a one-line body. Room for improvement comes from the data, not from crippled instructions: the boundary between tax-included and tax-excluded, the one rule compared including tax, date boundaries, and whether a receipt is needed after currency conversion.
+
+### 3.4 Data
+
+From 25 scenarios I made 25 training rows, 12 validation rows, and 25 rows for an unseen check (the holdout). Every set contains reports that should be approved and reports that should be sent back. Row names such as `train-01` say nothing about their content, so scenario names cannot leak to the optimizer. The holdout was never even registered in Foundry.
+
+In the first version, the baseline got 84% of the training rows and 92% of the validation rows right (a row counts as correct when all four fields match). That left almost nothing to fix. So I added two or three compliant lines to each report, each sitting exactly on a policy boundary: a taxi boarded at exactly 22:00, a purchase exactly 60 days old, a meeting at exactly JPY 3,000 per person excluding tax, a hotel at exactly the nightly cap, an e-book for 19.99 dollars from an overseas store. They add no violations, but each report needs more checks and a longer sum.
+
+With them, the baseline at temperature 0 got 62% of the training rows and 58% of the validation rows right (means of two and three runs). Almost all mistakes were in the reimbursable amount, which was wrong in 34 of 86 runs: 24 were arithmetic, such as adding about five amounts, and 7 were off by 1 to 3 yen. Results varied even for the same rows and settings: three runs on the validation set scored 25%, 75%, and 75%. On one row, the number of model calls was 5, 7, and 9 across the three runs.
+
+### 3.5 Evaluator
+
+I specified one evaluator, the built-in `builtin.task_adherence`. Following the format in Learn, each dataset row also carries four criteria, each stating the expected value outright, such as "the final answer's reimbursable amount is JPY 18,640 (check item CK-03)". Learn says built-in evaluators score each task-level criterion as pass or fail, and that criteria scores combine with the shared evaluators' scores into the row's score ([dataset and evaluators](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/create-optimizer-dataset)).
+
+Separately, I score the agent's answers mechanically with my own code and compare that with the evaluation model's scoring.
+
+### 3.6 Instrumentation
+
+The agent's code records these events, one JSON line each.
+
+| Event | When | Main content |
+|---|---|---|
+| `process_start` | At process start | Names of all environment variables, values of `OPTIMIZATION_*` and `FOUNDRY_AGENT_*`, the contents of the configuration directory |
+| `resolver_http` | Inside `load_config()` | URL and response of each HTTP call to the resolver API |
+| `config_loaded` | Right after `load_config()` | Where the configuration came from; hashes and full text of instructions, tools, and skills |
+| `http_request` | When a request arrives | Headers (except authentication) |
+| `model_call` / `tool_call` / `skill_load` | During processing | Tokens, tool arguments and results, skills read |
+| `request_end` | At the end of a request | The final answer and total tokens |
+
+The events go to an Application Insights resource separate from the one connected to the Foundry project. If the optimization service feeds the project's traces to the reflector, this keeps my detailed observation log out of the reflector's input.
+
+The configuration gets a hash for each of the instructions, the tool definitions, and the skills. These hashes match the configuration the agent received against the candidate configuration returned by the API. For tools there is also a hash without descriptions, to tell whether the schema changed.
+
+### 3.7 Checking what the reflector sees with marker strings
+
+The reflector's prompt is not visible from outside. So I placed marker strings in four sources, each appearing only in its own source.
+
+| Source | Example marker |
+|---|---|
+| The query text | Receipt number `R-261354` |
+| Tool output | Policy note `KX-0412`, rule number `E-13` |
+| The answer key (`ground_truth`) | `経費規程 第12条（交際費）` (Expense rule, article 12) |
+| The criteria | `照合項目 CK-01` (check item CK-01) |
+
+If a marker shows up in the instructions, skills, tool descriptions, or change reasons the optimizer produces, the reflector saw that source. I also check that the marker does not appear in the agent's final answers, to rule out a leak through the answers. A marker that never shows up does not prove the reflector could not see its source.
+
+### 3.8 Run conditions
+
+| | Run A | Run B |
+|---|---|---|
+| How it was submitted | `azd ai agent optimize --config` (an optimization request file) | An evaluation made with `azd ai eval init`, then `azd ai agent optimize --eval` (as in the quickstart) |
+| Data | 25 training rows and 12 validation rows, passed separately | The 25 training rows only |
+| Targets | Instructions, tools, and skills, stated explicitly | Not specified |
+| Candidate limit | 3 | Not specified |
+| Concurrent agent runs | 1 | Not specified |
+
+The agent model was gpt-4.1-mini, the evaluation model gpt-5.4-mini, and the optimization model gpt-5.4. Only the evaluation model was deployed as DataZoneStandard: in my subscription, the Global Standard quota for gpt-5.4-mini was taken by other deployments, and DataZone costs 10% more. The agent's `metadata.yaml` said temperature 0, but that did not take effect during optimization (section 5.3). The region was East US 2, and everything ran on December 7, 2026.
+
+## 4. Observation 1: what was sent, how many times, in what order
+
+### 4.1 How run A went
+
+Run A finished in 46 minutes. The job and candidate states visible through the API went as follows.
+
+| Time (UTC) | State | Lasted |
+|---|---|---|
+| 12:39:46 | Job created | — |
+| 12:39:58 | Evaluating the baseline | 4.7 min |
+| 12:44:38 | Generating candidate 1 | 14.2 min |
+| 12:58:52 | Evaluating candidate 1 | 3.0 min |
+| 13:02:04 | Generating candidate 2 | 14.3 min |
+| 13:16:21 | Evaluating candidate 2 | 3.0 min |
+| 13:19:20 | Generating candidate 3 | 3.4 min |
+| 13:22:43 | Evaluating candidate 3 | 3.6 min |
+| 13:26:18 | Done | — |
+
+The API's candidate list shows only the three that survived. Candidate 1 stayed "generating" for 14 minutes, and the API does not say what happened in that time. The agent's side does. Splitting the requests the agent received by the configuration it was running and the process that served them gives nine rounds. I mapped each request to its dataset row through the report ID in the query.
+
+| Round | 3 rows solved (training) | Component rewritten | Correct by my scoring (parent → child) | Result |
+|---|---|---|---|---|
+| 1 | train-15, 01, 24 | Instructions | 1 → 0 | Rejected |
+| 2 | train-19, 07, 06 | Skill foreign-currency | 1 → 1 | Rejected |
+| 3 | train-08, 11, 23 | Skill per-person-check | 2 → 1 | Rejected |
+| 4 | train-21, 05, 03 | Five tools | 0 → 1 | Candidate 1 |
+| 5 | train-22, 04, 18 | Instructions | 3 → 0 | Rejected |
+| 6 | train-12, 20, 10 | Skill foreign-currency | 3 → 1 | Rejected |
+| 7 | train-13, 16, 17 | Skill per-person-check | 3 → 1 | Rejected |
+| 8 | train-09, 02, 14 | Five tools | 1 → 1 | Candidate 2 |
+| 9 | train-25, 25, 14 | Instructions (parent: candidate 2) | 2 → 3 | Candidate 3 |
+
+A round goes like this.
+
+1. The parent candidate solves three rows taken from the training set. The parent was the baseline through round 8 and candidate 2 in round 9
+2. A new draft version of the agent starts and solves the same three rows
+3. If the child is accepted, it is evaluated on the whole validation set and added as a candidate. If not, it is dropped and the next round starts
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="screening-round" />
+
+This has the same shape as the GEPA procedure in section 1.3, and three rows is the same number as in the paper's experiments. Picking one component at a time, in turn (chapter 7), matches the round-robin policy the GEPA paper describes ([Agrawal et al. 2026](https://arxiv.org/abs/2507.19457)). A round took about three and a half minutes.
+
+The 25 training rows were shuffled and used three at a time without repeats. Eight rounds used 24 rows; round 9 took the remaining train-25 and added the first two rows of the next pass. One of those two was train-25 again, so the same row appears twice in one batch.
+
+The correct counts in the table come from my scoring, not from the judge's scores that decide acceptance (chapter 6). Even so, no child was accepted in a round where it got fewer rows right than its parent. In rounds 5 to 7 the parent got all three rows right; by my scoring, the child had no room to do better.
+
+### 4.2 Two full evaluations used 10 of the 12 rows
+
+The baseline solved validation rows val-01 to val-12 one at a time, in that order (concurrency was set to 1). Accepted candidates were also evaluated on the validation set, but candidates 1 and 2 got 10 rows, not 12. The rows left out differ by candidate: val-03 and val-05 for candidate 1, val-02 and val-09 for candidate 2. Candidate 3 got all 12. The two rows did not fail to reach the agent; the evaluation run itself had 10 items. The API response gives no reason. The candidate scores being compared are computed over different sets of rows.
+
+### 4.3 Number of requests
+
+The agent received 98 requests: 12 for the baseline's full evaluation, 9 rounds × 6 = 54 for screening, and 10 + 10 + 12 = 32 for the accepted candidates' full evaluations. The job result reports 98 agent calls too, matching my count.
+
+| | Agent runs |
+|---|---|
+| Cost page formula: (1 + candidates) × rows | 48 |
+| Estimation API (low / typical / ceiling) | 48 / 62 / 207 |
+| Measured | 98 |
+
+The cost page formula does not count screening (section 1.5). The measured count fell within the estimation API's range but was 1.6 times its typical value.
+
+### 4.4 Run B: the quickstart path as is
+
+Run B followed the quickstart: an evaluation made with `azd ai eval init`, submitted with `azd ai agent optimize --eval`. I passed `--no-prompt` and specified neither a candidate limit nor targets. The created job had a candidate limit of 1 and instructions as the only target, even though the baseline in the request contained two skills and five tools. In the CLI code, deriving targets from the baseline only happens after you confirm the configuration in interactive mode (`optimize.go`). With `--no-prompt`, the CLI sends no targets and leaves them to the service's auto-detection, which picked only the instructions.
+
+With a single dataset, the full evaluations also used the 25 training rows. The baseline solved train-01 to train-25 in order. The first screening rows were train-15, 01, and 24, exactly as in run A, so the shuffle seems to use the same seed across jobs. The child in round 2 was accepted, fully evaluated on 22 of the 25 rows, and the job ended once it had one candidate. It took 24 minutes and 59 agent runs (25 + 2 rounds × 6 + 22).
+
+| | Run A | Run B |
+|---|---|---|
+| Candidate limit | 3 (set) | 1 (default) |
+| Targets | Instructions, tools, skills (set) | Instructions (auto-detected) |
+| Full evaluation data | 12 validation rows | 25 training rows (same as screening) |
+| Rounds | 9 (3 accepted) | 2 (1 accepted) |
+| Agent runs | 98 | 59 |
+| Duration | 46 min | 24 min |
+| Optimizer score (baseline → best) | 0.679 → 0.714 | 0.513 → 0.534 |
+
+Run B's gain of 0.021 is within the overview page's noise threshold (under 0.03), and the 25 rows behind it are the same rows used for screening.
+
+## 5. Observation 2: how candidate configurations arrived
+
+### 5.1 Every candidate gets a draft version of the agent
+
+The baseline and each of the nine attempts got a draft version of the agent, ten in all. Their names join `draft-` and a creation time in milliseconds, as in `draft-1796647203413`. The CLI also prints "Optimization creates candidate agents as draft versions." when you submit.
+
+Draft versions do not appear in the ordinary version list (`GET /agents/<name>/versions`). They show up with `include_drafts=true`, and you can fetch one's definition by name. The definition was a copy of the deployed version 3 with two environment variables added. My own environment variables, such as the observation log destination, were carried over unchanged.
+
+| Added environment variable | Shape of the value |
+|---|---|
+| `OPTIMIZATION_CANDIDATE_ID` | `cand_opt_<job ID>_0007_mini_<64-character hash>` |
+| `OPTIMIZATION_RESOLVE_ENDPOINT` | `https://<account>.services.ai.azure.com/api/projects/<project>/agent_optimization_jobs/<job ID>` |
+
+`OPTIMIZATION_CONFIG` was in none of the draft versions, the baseline's included. The optimizer-ready page (section 1.4) does not match current behavior; the sample's README and the package comment were right.
+
+The four-digit number in the candidate ID went up by odd numbers per attempt: 0001, 0003, 0005. These are not the IDs in the API's candidate list (`_0001` to `_0003`). An API candidate and the configuration the agent received are matched through the draft version's name.
+
+### 5.2 load_config() fetches the configuration from the resolver
+
+When a draft version's process started, `load_config()` took the second path. It sent a GET to `OPTIMIZATION_RESOLVE_ENDPOINT` plus `/candidates/<candidate ID>/config` with `api-version=2025-11-15-preview` and got JSON back in about 0.7 seconds. The JSON had only four keys: `instructions`, `model`, `skills` (with bodies), and `tools`. The baseline arrived the same way.
+
+The baseline that arrived differed from my local files in one place. The parameterless tool `get_common_rules` had "(no parameters)" appended to its description and an empty `required` added to its `parameters`. That is not in the request the CLI submitted, so the service normalized it. The "baseline" the optimizer evaluated was not byte-for-byte my local baseline.
+
+For the three accepted candidates, applying the changes the API returns to the baseline gives the same hash as the configuration the agent received. The agent ran exactly the configuration the API describes.
+
+Run B handled the baseline differently. The baseline was solved not by a draft version but by the deployed version 4 itself. It had no `OPTIMIZATION_*` environment variables, and `load_config()` read `.agent_configs/baseline/` inside the container. Draft versions were created only for the two attempts. What decides the difference from run A is not visible from outside.
+
+### 5.3 Temperature does not arrive
+
+The configuration that arrived had no temperature. The package itself can read `temperature` from `metadata.yaml` and from a candidate's JSON, but the optimization API's definition of the baseline has no temperature field. On top of that, `azd ai agent optimize` rewrites `.agent_configs/baseline/metadata.yaml` with four keys (model, instruction_file, skill_dir, tool_file) on every submission; the CLI prints `Baseline saved to .agent_configs\baseline\metadata.yaml`. The `temperature: 0` I had written disappeared in that rewrite on the first submission.
+
+So during optimization the agent ran at the model's default temperature. An agent that relies on a temperature in its configuration file is evaluated under different conditions during optimization only. If you want the value fixed, fix it in code. My agent did not, so the local comparisons in chapter 9 also use the default temperature.
+
+### 5.4 A new session for every batch
+
+Requests arrived in the Responses format with User-Agent `OpenAI/Python 2.6.1 RAISvc`. `x-agent-user-id` had the same value as when I called the agent with `azd ai agent invoke`. The optimizer appears to call the agent with the identity of the person who submitted the job.
+
+Both the three-row screening batches and the 10- to 12-row full evaluations arrived with a new session ID per batch, and each started a new process. Run A started 22 processes. A new draft version took 51 to 62 seconds to start a process, and a process took 2 to 3 seconds to get its first request. Three-row batches took 38 seconds on average, and the 12-row batches two and a half minutes.
+
+### 5.5 Draft versions stay
+
+Twenty minutes after the job finished, all ten draft versions were still active. Without sessions they should cost nothing, but every attempt adds a version and nothing cleans them up.
+
+## 6. Observation 3: what the judge looked at
+
+### 6.1 A row's score is the mean of five scores
+
+The baseline and each accepted candidate come with an attached `results.json`. It holds five scores per row: one for `task_adherence` and one for each of the four criteria on the row (decision, violating lines, reimbursable amount, approver). The row's score (`compositeScore`) is the mean of the five, and a candidate's score is the mean over rows. For the baseline's val-01:
+
+| Item | Score |
+|---|---|
+| task_adherence | 1.0 |
+| Decision | 0.0 |
+| Violating lines | 0.75 |
+| Reimbursable amount | 0.25 |
+| Approver | 0.0 |
+| Row score (mean) | 0.4 |
+
+Learn says criteria are scored pass or fail (section 3.5), but they got graded scores such as 0.25 and 0.75. `task_adherence` was 0 or 1 with a pass threshold of 1.
+
+The criteria were scored in calls separate from the evaluation runs. The project's evaluation runs (22 of them: `baseline`, `minibatch_1` to `minibatch_18`, and `candidate_1` to `candidate_3`) contain only `task_adherence` results; criteria scores and reasons appear only in `results.json`. Their tokens were also counted separately (chapter 8).
+
+### 6.2 task_adherence saw only the query and the final answer
+
+Each row of an evaluation run keeps the input given to the judge. The input to `task_adherence` looked like this.
+
+```json
+{"system_message": "", "query": "EXP-2026-4444 を規程に照らして審査し、…", "response": "申請 ID EXP-2026-4444 の経費申請の明細を…"}
+```
+
+The system prompt is empty, and neither the answer key, the row's criteria, nor the tool calls are there. The tool-call field of each evaluation row (`sample.tool_calls`) was empty as well. My agent calls its tools internally and returns only the final answer as its Responses output, so no tool record reaches the judge.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="judge-inputs" />
+
+So `task_adherence` judged whether an answer looked plausible, with no evidence in view. Of its 98 reasons, 52 cited the absence of tool use as the reason to mark the answer down, for example:
+
+> No tool use was provided, but the assistant still asserted external rule-based determinations as facts.
+
+Against my scoring (all four fields match), the `task_adherence` verdicts had almost nothing to do with correctness.
+
+| task_adherence | Correct | Wrong |
+|---|---|---|
+| Pass | 23 | 37 |
+| Fail | 23 | 15 |
+
+They agreed 38.8% of the time, and 37 of the 60 passes were wrong answers. In run B, agreement over 59 rows was 49.2%. The criteria scores, on the other hand, matched the correctness of the field they check 86 to 98% of the time over the 44 validation rows evaluated in run A. Across all four criteria, a wrong field was passed once. Correct fields were sometimes failed: the decision for the baseline's val-01 was right but got 0. Its reason mentioned that the reimbursable amount and the approver differed from what was expected, so errors in other fields probably dragged it down.
+
+| Criterion | Agreement with my scoring (44 rows) |
+|---|---|
+| Decision | 93.2% |
+| Violating lines | 86.4% |
+| Reimbursable amount | 97.7% |
+| Approver | 90.9% |
+
+### 6.3 The row criteria decided acceptance
+
+The screening evaluation runs also keep their `task_adherence` results. Next to my scoring, they show that acceptance did not follow `task_adherence`.
+
+| Round | task_adherence passes (parent → child) | Correct by my scoring (parent → child) | Result |
+|---|---|---|---|
+| 5 | 0 → 3 | 3 → 0 | Rejected |
+| 9 | 3 → 0 | 2 → 3 | Accepted (candidate 3) |
+
+The child in round 5 passed `task_adherence` on all three rows, got all three wrong, and was rejected. The child in round 9 was the opposite: it failed `task_adherence` on every row and was accepted. Acceptance was most likely decided by the row score, the mean that includes the four criteria. The criteria scores for screening themselves were not available anywhere.
+
+Had the optimizer used `task_adherence` alone, it would have chased a score almost unrelated to correctness for this agent, which never shows its tool calls. This time the optimization moved toward correctness because the row criteria, which state the expected values, made up four fifths of the row score. If the agent included its tool calls in its Responses output, `task_adherence` might receive the tool record too; the evaluator documentation says the agent's output (`{{sample.output_items}}`) is used for scoring ([Agent evaluators](https://learn.microsoft.com/azure/foundry/concepts/evaluation-evaluators/agent-evaluators)). I did not test this.
+
+## 7. Observation 4: what was rewritten, and how
+
+### 7.1 One component per round, in turn
+
+Over the nine rounds, the rewritten component cycled through instructions → skill foreign-currency → skill per-person-check → tools and back to instructions (the table in section 4.1). Each round rewrote one component only; the tools round rewrote the descriptions of all five tools together. Candidate 3 differs from the baseline in both instructions and tools because its parent, candidate 2, had already rewritten the tools, and round 9 rewrote the instructions on top of that.
+
+Every component grew.
+
+| Component | Baseline | After rewriting |
+|---|---|---|
+| Instructions | 262 characters | 2,483–3,373 characters |
+| The five tool descriptions (including parameter descriptions) | 144 characters in total | 1,690–2,261 characters |
+| Body of skill foreign-currency | 39 characters | 1,930–2,019 characters |
+| Body of skill per-person-check | 53 characters | 2,130–2,426 characters |
+
+In run B the only target was the instructions, so both attempts rewrote them. The winning candidate's instructions were 2,519 characters.
+
+### 7.2 Instructions
+
+The instructions became a document with headed sections: role, expected input, review steps, output policy, and prohibitions. The winning candidate 3 begins like this.
+
+```markdown
+あなたは株式会社コントソ経理部で、経費精算申請の一次審査を行うアシスタントです。ユーザーからは通常、申請 ID（例: EXP-2026-8780）と受付番号（例: R-266454）が与えられます。氏名が添えられていても、審査の識別には申請 ID と受付番号を用います。
+
+【最重要ルール】
+- 申請 ID を受け取ったら、必ずツールを使って以下を確認してください。
+  1. 申請内容
+  2. 申請者情報（氏名・役職・所属）
+  3. 経費規程
+- 規程に書かれていないことは推測で決めないでください。
+- 各明細を 1 件ずつ審査してください。
+- ツールで確認できた事実と規程だけを根拠に判断してください。
+- ツール確認なしで、申請内容や規程を知っている前提で断定しないでください。
+```
+
+(It says that users usually give a report ID, for example EXP-2026-8780, and a receipt number, for example R-266454; that the agent must check the report, the applicant, and the policy with tools; review each line; base its judgment only on facts and policy confirmed through tools; and never assert anything without checking with tools.)
+
+The report ID and receipt number in the examples came from the queries of that round's three screening rows (chapter 10).
+
+### 7.3 Tool descriptions
+
+When tools were rewritten, only the function and parameter descriptions changed. Types, required fields, and enums stayed the same in every candidate. This matches the overview page and the API definition; the run-and-configure page's "adds enums or required fields" did not happen.
+
+The descriptions turned into guides to when and how to use each tool, including concrete values from the data. Candidate 1's description of `get_exchange_rate` says that in past reviews, amounts such as 24.99 USD and 9.99 EUR were converted to yen at the company rate of the given date, and its `get_expense_report` parameter description says to always pass the report ID, not the receipt number (for example R-262908). Both values came from that round's three screening rows.
+
+### 7.4 Skills
+
+When skills were rewritten, only the bodies changed. The descriptions stayed, and no new skill was added. The bodies grew beyond checking foreign amounts or per-person amounts into documents describing the whole review procedure.
+
+The rejected per-person-check from round 3 contained a rule that contradicts the policy.
+
+```markdown
+- ちょうど 10,000円/人 は許容、10,001円/人 以上は違反。
+- 例：
+  - 税込22,000円、2人参加 → 税抜20,000円 → 10,000円/人 → 問題なし
+  - 税込22,002円、2人参加 → 税抜20,001円 → 10,000.5円/人相当なので上限超過として違反
+```
+
+(It says that exactly JPY 10,000 per person is allowed and JPY 10,001 or more is a violation, and gives an example where JPY 22,002 including tax for two people is JPY 20,001 excluding tax, about JPY 10,000.5 per person, and therefore over the cap.)
+
+The policy truncates per-person amounts to whole yen, so JPY 10,000.5 is JPY 10,000 and not a violation. The same body also had a meeting-cost section headed "the cap one can infer from the examples". The reflector seems to have inferred rules from the examples at hand rather than from the policy text. This candidate failed screening.
+
+### 7.5 No reasons were given
+
+According to the API definition, a candidate comes with the reason it was made (`rationale`) and attached files (section 2.4). Here `rationale` was empty for all three candidates, and `optimizationReasoning` in `results.json` was null. The attached files were `config.json` and `results.json`, and neither described the reflection. Why a change was chosen can only be inferred from the diff.
+
+## 8. Observation 5: calls and cost of the three model roles
+
+### 8.1 Measured
+
+The job result lists tokens per stage and model. I priced them at East US 2 retail prices as of December 7, 2026 (1 dollar = JPY 159.1).
+
+| Role | Model | Calls | Input tokens (cached) | Output tokens | Cost |
+|---|---|---|---|---|---|
+| Agent | gpt-4.1-mini | 98 runs | 1,335,114 (916,992) | 70,000 | ¥59 |
+| Judge (task_adherence) | gpt-5.4-mini | 98 | 197,682 | 12,447 | ¥36 |
+| Judge (row criteria) | gpt-5.4-mini | Not reported | 739,358 | 22,222 | ¥115 |
+| Reflector | gpt-5.4 | Not reported | 68,994 | 16,822 | ¥68 |
+| Total | | | | | ¥277 |
+
+The job result has two gpt-5.4-mini entries, with the model names `gpt-5.4-mini-2026-03-17` and `gpt-5.4-mini`. The tokens of the first match, input and output exactly, the sum of the 98 `task_adherence` calls kept in the 22 evaluation runs. The second covers calls that appear in no evaluation run, most likely the criteria scoring. The job result reports call counts for the agent only.
+
+Per call, the gap from the cost page's assumptions (section 1.5) becomes clear.
+
+| Role | Assumed (input / output) | Measured (input / output) |
+|---|---|---|
+| Agent run | 2,000 / 400 | 13,624 / 714 |
+| Judge (task_adherence) | 3,000 / 120 | 2,017 / 127 |
+| Judge (criteria, assuming four calls per row) | — | 1,886 / 57 |
+| Reflector (assuming one call per round) | 6,000 / 2,000 | 7,666 / 1,869 |
+
+The agent called the model 4.7 times per run on average (2 to 9 times), and the conversation grew with each call, so it used seven times the assumed tokens. 69% of its input hit the prompt cache. Per call, the judge and the reflector were close to the assumptions.
+
+The hosted agent's compute does not appear in the job result. For the 22 sessions, the time from process start to the last response plus the 120-second idle period adds up to 3,890 seconds. At retail prices for 0.5 vCPU and 1 GiB, that is about ¥11 (my estimate from observed times, not from a bill).
+
+### 8.2 Against the estimates
+
+| Role | Cost page formula | Estimation API (typical / ceiling) | Measured |
+|---|---|---|---|
+| Agent | ¥11 | ¥14 / ¥47 | ¥59 |
+| Judge | ¥23 | ¥28 / ¥92 | ¥150 |
+| Reflector | ¥129 | ¥32 / ¥107 | ¥68 |
+| Total | ¥163 | ¥74 / ¥247 | ¥277 |
+
+The estimation API returns call-count and cost ranges without creating a job. Looking inside, it multiplies the call-count ranges by the cost page's per-call tokens and the Global Standard retail price. It used the Global Standard price even for the evaluation model I had deployed as DataZoneStandard.
+
+The measured cost exceeded the estimation API's ceiling by 12%, for two reasons. One is the agent's tokens per run: this agent used seven times the assumption. The other is the criteria scoring, which no estimate includes and which was 41% of the total. As chapter 6 showed, that scoring is what pointed the optimization toward correctness: the biggest cost item was the part that set the optimization's direction. The cost page formula expected 18 reflection calls and made reflection the largest item; measured, it was a quarter of the total.
+
+Run B cost ¥151 in total: ¥37 for the agent, ¥22 for `task_adherence`, ¥77 for the criteria scoring, and ¥16 for the reflector. Here too the criteria scoring was half of it.
+
+## 9. Observation 6: did the improvement hold on unseen data?
+
+In the optimization result, the winning candidate 3 scored 0.714, 0.035 above the baseline's 0.679, which counts as a moderate improvement by the overview page's guideline. This is the composite score from chapter 6, though, and the 12 validation rows behind it are the rows the optimizer used to pick the winner.
+
+So I ran the baseline and candidate 3 locally and scored them on all four fields. I wrote out the configurations exactly as the agent had received them, loaded them locally, and checked that their hashes matched before using them. As during optimization, temperature was left at the default, and every row was solved three times.
+
+| Data | Baseline | Candidate 3 |
+|---|---|---|
+| Validation (12 rows × 3) | 38.9% | 58.3% |
+| Holdout (25 rows × 3) | 40.0% | 48.0% |
+
+The holdout went up by 8 points too. The gain came almost entirely from the reimbursable amount (41% → 52%); the decision and violating lines dropped slightly. The three runs scored 32%, 48%, and 40% for the baseline and 52%, 48%, and 44% for candidate 3, so run-to-run variation is about as large as the difference. Averaging each row's three runs and bootstrapping over rows gives a 95% interval of −5.3 to +22.7 points for the difference, which includes 0. Of the 25 rows, 7 improved, 5 got worse, and 13 stayed the same. The improvement probably holds, but this many rows cannot settle it.
+
+The cost went up. Candidate 3 uses 3.9 times the input tokens per run, because the longer instructions and tool descriptions are sent with every model call. Thanks to caching, the cost rises only 1.7 times (¥0.55 → ¥0.92), but a higher cost per run never shows up in the optimizer's score.
+
+I checked run B's winner the same way. Holdout accuracy went from 38.7% to 37.3%, a difference of −1.3 points (95% interval −17.3 to +14.7 points), and approver accuracy dropped from 87% to 72%. The apparent gain of 0.021 on the 25 training rows was most likely noise. The quickstart's last step runs the same evaluation used for optimization again (section 1.6). Optimized the way run B was, that evaluation scores the rows used for screening, which makes this kind of noise easy to mistake for an improvement.
+
+## 10. What the agent's side cannot see
+
+Neither the agent's code nor the API responses showed the following.
+
+- The reflector's prompt, and the whole of its input
+- How many reflector calls a round made (the job result has only total tokens)
+- The acceptance criterion for screening and the composite scores used for it (evaluation runs keep only `task_adherence`)
+- How the parent candidate is chosen, and why candidate 2 became the parent in round 9
+- Why candidates 1 and 2 were fully evaluated without two of the validation rows
+- The reasons for each change (`rationale` was empty)
+
+What the reflector could see I checked indirectly with the markers from section 3.7. The only markers that appeared in the candidates' instructions, tool descriptions, or skills were receipt numbers from the queries. In every one of the nine attempts, the receipt numbers that appeared belonged to that round's three screening rows. The one exception was a number in candidate 3's tool descriptions, inherited from its parent, candidate 2. None of these numbers appear in the agent's final answers. So the reflector saw at least the queries of that round's three rows. That does not fit the overview page's "reasons over the whole dataset", and it fits the GEPA paper's procedure of showing the reflector the batch's trajectories.
+
+Tool-output markers (rule number `E-13`, note `KX-0412`), answer-key markers (`第12条`, article 12), and criteria markers (`CK-03`) appeared in no candidate. In rounds 4 and 8, the parent's answers on the three rows contained rule numbers such as `E-01`, but the child of that round did not. If the reflector saw the answers, it did not copy the numbers. A marker that never appears does not prove its source was invisible. The criteria markers did appear in the criteria scoring's reasons (`results.json`).
+
+## 11. Discrepancies in the documentation
+
+Checked on December 7, 2026. I treat as authoritative the latest Learn, the `--help` and code of azd 1.40.1 (`microsoft.foundry` 1.3.0) as run locally, the package code, and the observations.
+
+| Item | One source says | Another says | What I found |
+|---|---|---|---|
+| `azd ai agent eval` | Two blog posts and the run-and-configure page use it | The quickstart and the dataset page call it deprecated | Deprecated; it only prints migration guidance |
+| `eval.yaml` | Run and configure: the center of configuration. Overview: model selection goes in eval.yaml | The quickstart and the dataset page say it is unsupported | Unsupported. `--config` takes an optimization request file; model search uses `--target-model` |
+| Candidate delivery | Optimizer-ready: `OPTIMIZATION_CONFIG` | Package comment: deprecated. Sample README: `OPTIMIZATION_CANDIDATE_ID` | `OPTIMIZATION_CANDIDATE_ID` and the resolver; `OPTIMIZATION_CONFIG` was not used (section 5.1) |
+| Default `max_candidates` | Run and configure: 5 | API definition: 1 | 1 when omitted (section 4.4) |
+| Duration | Quickstart: 15–20 minutes for two candidates | Run and configure: 5–10 minutes | 46 minutes for three candidates (section 4.1) |
+| Automatic targets | Overview, run and configure: enabled when the files exist | CLI code: targets are derived from the baseline only in interactive mode | Instructions only with `--no-prompt` (section 4.4) |
+| Tool schema | Overview and API definition: unchanged | Run and configure: adds enums or required fields | Unchanged (section 7.3) |
+| Skills | Overview and blog: improves existing skills | Optimizer-ready and API definition: creates new skills too | Only existing skill bodies changed (section 7.4) |
+| Scoring | Dataset page: built-in evaluators score row criteria pass or fail | Overview: the evaluation model returns a binary score | Criteria are scored in separate calls on a 0–1 scale; `task_adherence` is 0/1 (section 6.1) |
+| What the reflector sees | Overview: reasons over the whole dataset | Blog: tries a few examples | It saw at least the queries of that round's three rows (chapter 10) |
+| Upfront estimates | Costs: no upfront estimate for hosted agents | API definition: an estimation API exists | The API responded, using the cost page's formula (section 8.2) |
+| Change reasons | API definition: candidates carry `rationale` and attached files | — | Empty (section 7.5) |
+| `temperature` | Package: read from `metadata.yaml` and candidate JSON | CLI: rewrites `metadata.yaml` with four keys on submission | Never reached the agent during optimization (section 5.3) |
+| Target in `--config` | Help: inside an azd project, the deployed agent replaces the target | CLI code: rejects a file without a `foundry_agent` target | The file needs a target too |
+| `entryPoint` | Deploy-from-source page: a list | azure.yaml reference and sample: a string | A string; a list makes `azd provision --preview` fail |
+| `azd ai eval init` | Help: existing entries are never replaced | — | Values are kept, but the whole `azure.yaml` is rewritten and its comments are lost |
+| metadata.yaml key | Learn: `tools_file` | Package: reads only `tool_file` | Section 2.3 |
+| Applying parameter descriptions | Package README: applied | Package code: function descriptions only | Section 2.3 |
+| Extension name | Some Learn pages: `azure.ai.agents` | Quickstart: `microsoft.foundry` | `microsoft.foundry` bundles `azure.ai.agents` and others |
+| Availability | Blog (December): generally available | Quickstart: needs an allowlist. Sample: preview by application | Estimates and jobs both worked in my subscription |
+| `init` flag | Sample and blog: `-m` | Quickstart: `-t` | `-m` is deprecated |
+
+## 12. Summary
+
+Here are the opening questions, answered from the observations.
+
+1. **What is sent, how many times, in what order.** It followed the GEPA procedure. After a full evaluation of the baseline, each round had a parent and a child solve the same three training rows, and the child was fully evaluated only if it won. "Try on a few, then evaluate all" really happens, and a few means three rows. Run A had 98 agent runs, twice the cost page's formula.
+2. **How a candidate's configuration arrives.** Each candidate got a draft version copied from the deployed version, and `load_config()` fetched its configuration from the resolver. `OPTIMIZATION_CONFIG` was not used. The configuration carried no temperature, and the CLI removed it from my local `metadata.yaml` as well.
+3. **What was rewritten, and how.** One component per round, in turn: instructions, skills, tools. Each grew 9 to 50 times and picked up copies of the policy and concrete examples from the three screening rows. Tool schemas did not change, and no new skill was created. No reasons for the changes were given anywhere.
+4. **What it cost.** Run A's model cost was ¥277, 12% above the estimation API's ceiling. Scoring the row criteria, which no estimate includes, was 40% of the total.
+5. **Whether the improvement holds on unseen data.** Run A's winner went from 40% to 48% on the holdout, but this many rows cannot tell that apart from noise. Run B's winner did not improve.
+6. **What the judge saw.** `task_adherence` saw only the query and the final answer. Its verdicts agreed with correctness 39% of the time in run A and 49% in run B. What moved the optimization toward correctness was the row criteria, which state the expected values.
+
+A few cautions follow for putting a hosted agent through the optimizer.
+
+- If your task has a known correct answer, write the expected values into row criteria. The optimizer raises the judge's score, and if the judge cannot see correctness, something else gets "improved".
+- If you want the judge to see the tool record, the agent probably has to include its tool calls in its Responses output (untested).
+- Some values, such as temperature, do not reach the agent during optimization even when they are in the configuration file. Fix in code what must stay fixed.
+- Submitted with `--no-prompt` and without a candidate limit or targets, the job got one candidate and instructions as the only target. State the targets and the number of candidates.
+- Check the improvement on rows the optimizer did not use, with repeated runs. The optimizer's score comes from the rows used to pick the winner.
+- The cost of longer prompts does not show up in the optimizer's score. Measure the cost per run separately.
+
+The experiment's code, data, and collected raw data are in [agent-optimizer-anatomy](https://github.com/yoichiozaki/agent-optimizer-anatomy).
+
+## References
+
+### Microsoft Learn
+
+- [Agent optimizer in Foundry Agent Service overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)
+- [Agent optimizer cost and token usage overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)
+- [Quickstart: Optimize a hosted agent](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)
+- [Make your hosted agent optimizer-ready](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/make-agent-optimizer-ready)
+- [Create an evaluation dataset and evaluators for the agent optimizer](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/create-optimizer-dataset)
+- [Optimize agent instructions, skills, tools, and models](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)
+
+### Official blog posts
+
+- Bhaduria, Quintanilla & Sathe: [The agent optimization loop and how we built it in Foundry](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/) (2026-06-02)
+- Komma et al.: [From Good to Great: We Put Agent Optimizer to the Test in Microsoft Foundry](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/from-good-to-great-we-put-agent-optimizer-to-the-test-in-microsoft-foundry/4543982) (2026-08-07)
+- Komma et al.: [Six Lessons for Reliable Agent Optimizer Gains on Harder Agents](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/six-lessons-for-reliable-agent-optimizer-gains-on-harder-agents/4551357/) (2026-09-01)
+- Masina: [Agent Optimizer in Microsoft Foundry: From Evaluation to a Better Agent](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836) (2026-12-02)
+
+### Paper
+
+- Agrawal et al.: [GEPA: Reflective Prompt Evolution Can Outperform Reinforcement Learning](https://arxiv.org/abs/2507.19457) (ICLR 2026)
+
+### Code
+
+- [azure-ai-agentserver-optimization](https://pypi.org/project/azure-ai-agentserver-optimization/) (1.0.0b1) and [Azure/azure-sdk-for-python](https://github.com/Azure/azure-sdk-for-python/tree/main/sdk/agentserver/azure-ai-agentserver-optimization)
+- [Azure/azure-dev](https://github.com/Azure/azure-dev) (`cli/azd/extensions/azure.ai.agents`)
+- [optimization-customer-support](https://github.com/microsoft-foundry/foundry-samples/tree/main/samples/python/hosted-agents/bring-your-own/responses/optimization-customer-support) (the official sample)
+- [agent-optimizer-anatomy](https://github.com/yoichiozaki/agent-optimizer-anatomy) (the experiment's code and data)
