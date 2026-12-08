@@ -13,7 +13,7 @@ Figures in blog posts drawn with [Archify](https://github.com/tt-a1i/archify) (A
 
   Set `ARCHIFY_HOME` when the skill lives elsewhere. To update Archify, rerun the same command, then rebuild every diagram (`node scripts/build-diagrams.mjs`) so that all figures share one runtime. If the build warns `i18n/translation-coverage`, the new version added viewer strings: add them to `diagrams/locales/ja.json`.
 
-  Build with an unmodified copy. The shared runtime files are named after a hash of Archify's stylesheet and script, so a locally edited copy, even one that only reorders font names, moves every rebuilt figure to a new runtime. If the installed copy has been edited, unpack the release zip (`sourceUrl` in `~/.agents/.skill-lock.json`) somewhere else and point `ARCHIFY_HOME` at it.
+  The shared runtime files are named after a hash of Archify's stylesheet and script. The build rewrites the font stacks (see "Japanese fonts" below), so a copy whose only local edits add Japanese fonts builds the same files as the release. Any other local edit moves every rebuilt figure to a new runtime: unpack the release zip (`sourceUrl` in `~/.agents/.skill-lock.json`) somewhere else and point `ARCHIFY_HOME` at it.
 - Chrome or Edge: Archify's browser check and `scripts/preview-diagrams.mjs` drive it headlessly (`CHROME_PATH` overrides the lookup for the preview).
 
 ## Files
@@ -46,7 +46,7 @@ Commit the generated files (GitHub Actions does not run Archify) and never edit 
 
 When it publishes a diagram, the build also adjusts two things in Archify's output:
 
-- **Japanese fonts.** Archify falls back to Chinese fonts (`PingFang SC`, `Microsoft YaHei`, …) for CJK text, which draws Japanese kanji with Chinese glyph shapes. The build inserts Japanese system fonts (Hiragino Sans, Yu Gothic UI, Yu Gothic, Meiryo, Noto Sans CJK JP; Hiragino Mincho, Yu Mincho for serif titles) in front of them in every font stack, so figures use the same Japanese fonts as the article text. It fails if a Chinese font is still listed ahead of every Japanese one, which means a new Archify version changed its stylesheet. The swap happens after Archify's browser check, which is still valid because the Japanese fonts draw kana and kanji no wider than the Chinese ones.
+- **Japanese fonts.** Archify falls back to Chinese fonts (`PingFang SC`, `Microsoft YaHei`, …) for CJK text, which draws Japanese kanji with Chinese glyph shapes; on Windows, its stacks alone draw Japanese with Microsoft YaHei. The build (`scripts/japanese-fonts.mjs`) puts Japanese system fonts (Hiragino Sans, Yu Gothic UI, Yu Gothic, Meiryo, Noto Sans CJK JP; Hiragino Mincho, Yu Mincho for serif titles) right before the first Chinese font in every font stack that names one, so figures use the same Japanese fonts as the article text. It first drops the Japanese fonts a stack already lists, so an Archify copy patched to list Japanese fonts publishes the same files as the release. It fails if a Chinese font is still listed ahead of every Japanese one, which means a new Archify version changed its stylesheet. The swap happens after Archify's browser check, which is still valid because the Japanese fonts draw kana and kanji no wider than the Chinese ones.
 - **No update banner.** Finalize runs with `--no-update-notice`, so Archify's "new version available" banner never reaches published pages. The build log still reports an available update.
 
 ## Sizing
