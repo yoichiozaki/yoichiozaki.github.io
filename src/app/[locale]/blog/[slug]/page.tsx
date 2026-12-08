@@ -12,6 +12,7 @@ import { CodeBlock } from "@/components/CodeBlock";
 import { Mermaid } from "@/components/Mermaid";
 import { ArticleVideo } from "@/components/ArticleVideo";
 import { ArchifyDiagram } from "@/components/ArchifyDiagram";
+import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
 import { remarkMermaid } from "@/lib/remark-mermaid";
 import { SeattleVancouverMap } from "@/components/StorytellingMapLazy";
 import {
@@ -226,6 +227,7 @@ function getMdxComponents(locale: string) {
     ArchifyDiagram: ({ slug, name }: { slug: string; name: string }) => (
       <ArchifyDiagram slug={slug} name={name} locale={locale} />
     ),
+    AgentOptimizerChart: ({ name }: { name: string }) => <AgentOptimizerChart name={name} locale={locale} />,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,
     InteractiveDemo,
     GoRoutineVisualizer: () => <GoRoutineVisualizer locale={locale} />,
