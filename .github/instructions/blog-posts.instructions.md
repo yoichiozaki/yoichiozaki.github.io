@@ -25,6 +25,8 @@ Every post must exist in both `content/blog/ja/` and `content/blog/en/` with the
 
 Custom components available in blog posts are registered in `src/app/[locale]/blog/[slug]/page.tsx` via `mdxComponents`. The `pre` element is overridden by `CodeBlock`, which delegates to `CopyCodeBlock` (copy button) or `Mermaid` (diagram rendering) based on the language.
 
+Markdown tables are wrapped by `ProseTable` (`src/components/ProseTable.tsx`): a table wider than the article column breaks out of it, centered, up to 1040px on wide screens and otherwise scrolls inside its own box, which becomes a keyboard-focusable region named after the header row while it overflows. Write plain Markdown tables. To give a table a more specific accessible name, wrap it in `<div className="overflow-x-auto focus-visible:outline-2 focus-visible:outline-accent" role="region" aria-label="…" tabIndex="0">` with blank lines around the table, as in `algebraic-data-types-in-practice`; the wrapper then takes over and `ProseTable` steps aside.
+
 ### Interactive Components
 
 Step-based interactive visualizations can be embedded via components in `src/components/interactive/`. See `.github/instructions/interactive-articles.instructions.md` for the full workflow. Available components:

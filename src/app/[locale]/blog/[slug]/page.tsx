@@ -1,4 +1,5 @@
 import { MDXRemote } from "next-mdx-remote/rsc";
+import type { ComponentProps } from "react";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypePrettyCode from "rehype-pretty-code";
@@ -13,6 +14,7 @@ import { Mermaid } from "@/components/Mermaid";
 import { ArticleVideo } from "@/components/ArticleVideo";
 import { ArchifyDiagram } from "@/components/ArchifyDiagram";
 import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
+import { ProseTable } from "@/components/ProseTable";
 import { remarkMermaid } from "@/lib/remark-mermaid";
 import { SeattleVancouverMap } from "@/components/StorytellingMapLazy";
 import {
@@ -222,6 +224,7 @@ const rehypePrettyCodeOptions = {
 function getMdxComponents(locale: string) {
   return {
     pre: CodeBlock,
+    table: (props: ComponentProps<"table">) => <ProseTable {...props} locale={locale} />,
     Mermaid,
     ArticleVideo: ({ slug }: { slug: string }) => <ArticleVideo slug={slug} locale={locale} />,
     ArchifyDiagram: ({ slug, name }: { slug: string; name: string }) => (

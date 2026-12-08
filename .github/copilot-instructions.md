@@ -65,6 +65,7 @@ tags: ["Tag1", "Tag2"]
 - Every post needs both `ja/` and `en/` versions with the same slug
 - MDX custom components are wired through `src/app/[locale]/blog/[slug]/page.tsx`
 - Code blocks in MDX get automatic syntax highlighting and a copy button via `CodeBlock` (wraps `CopyCodeBlock`)
+- Markdown tables are wrapped by `ProseTable`: a wide table breaks out of the column on wide screens and scrolls inside its own box on narrow ones, so write plain Markdown tables (details in `.github/instructions/blog-posts.instructions.md`)
 - Mermaid code blocks (` ```mermaid `) are rendered client-side as SVG diagrams (theme-aware, no build step needed)
 - Architecture, sequence, workflow, state, and data-flow figures are drawn with Archify: `<ArchifyDiagram slug="..." name="..." />` (see "Archify Diagrams" below); keep Mermaid for chart types Archify does not draw and for timelines dated only by year or month
 - **Code blocks must always have a language tag** (e.g., `go`, `text`) — untagged blocks cause MDX to interpret `{}` as JSX
