@@ -842,7 +842,7 @@ function CostBreakdown({ lang }: { lang: Lang }) {
       ]}
       note={
         ja
-          ? `1 ドル = ${num(lang, costs.jpy_per_usd, 1)} 円。見積もりの採点は、指定した評価器（task_adherence）の呼び出しだけを数える。行ごとの基準の採点は、どの見積もりにも入っていない。費用のページの試算は、反省を候補 1 つあたり 6 回とした。`
+          ? `1 ドル = ${num(lang, costs.jpy_per_usd, 1)} 円。見積もりに含まれる採点は、指定した評価器（task_adherence）の呼び出しだけである。行ごとの基準の採点は、どの見積もりにも入っていない。費用のページの試算では、反省を候補 1 つあたり 6 回とした。`
           : `1 dollar = JPY ${num(lang, costs.jpy_per_usd, 1)}. The estimates count judge calls for the specified evaluator (task_adherence) only; no estimate includes the row-criteria scoring. The cost page estimate assumes six reflection calls per candidate.`
       }
     >
@@ -933,7 +933,7 @@ function Holdout({ lang }: { lang: Lang }) {
     {
       key: "validation",
       title: ja ? "Run A・検証用（12 行 × 3 回）" : "Run A, validation (12 rows × 3)",
-      sub: ja ? "最適化が勝者を選ぶのに使った行" : "the rows the optimizer used to pick the winner",
+      sub: ja ? "Agent Optimizer が勝者を選ぶのに使った行" : "the rows the optimizer used to pick the winner",
       short: ja ? "Run A・検証用" : "Run A, validation",
       data: validation,
       candidate: ja ? "候補 3" : "Candidate 3",
