@@ -33,6 +33,11 @@ describe("AgentOptimizerChart", () => {
     expect(render("cost-breakdown", "en")).toContain("¥277");
     expect(render("judge-agreement", "en")).toContain("38.8%");
     expect(render("holdout", "ja")).toContain("+8.0（−5.3〜+22.7）");
+    expect(render("cost-formula", "ja")).toContain("120 回");
+    expect(render("baseline-errors", "ja")).toContain("84% → 62%");
+    expect(render("round-sessions", "ja")).toContain("起動を待つ 60 秒");
+    expect(render("screening-verdicts", "en")).toContain("Round 9: task_adherence 3 → 0, exact 2 → 3, accepted");
+    expect(render("tokens-per-call", "ja")).toContain("13,624");
   });
 
   it("rejects an unknown chart name", () => {

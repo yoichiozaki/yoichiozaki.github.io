@@ -23,6 +23,8 @@ Running it raised one more question: what does the model that scores the answers
 
 Observed facts are the point here; performance comparisons are secondary. Statements from official material carry a citation. What I read in public source code and API definitions is introduced with "in the code", and my own inferences are hedged with "probably", "I think", or "appears to", to keep them apart from what I observed.
 
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="evidence-sources" />
+
 > This reflects December 2026, using azd 1.40.1 with the `microsoft.foundry` extension 1.3.0 and the package `azure-ai-agentserver-optimization` 1.0.0b1. Agent Optimizer changes quickly, so the behavior described here may change with other versions.
 
 ## 1. The official explanation on one page
@@ -42,6 +44,10 @@ In a hosted agent, the agent's code calls `load_config()` at startup and receive
 
 Three models with different roles are involved: the **agent model** that solves the tasks, the **evaluation model** that scores the answers, and the **optimization model** that produces candidates. This article calls the evaluation model the judge and the optimization model the reflector. The reflector must be a gpt-5 family or DeepSeek model ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)).
 
+The three models split the work, rewriting the configuration, running the task, and scoring, and together form one loop.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="rewrite-targets" />
+
 ### 1.2 Evaluate, rewrite, evaluate again
 
 The flow is as follows ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)).
@@ -50,6 +56,8 @@ The flow is as follows ([overview](https://learn.microsoft.com/en-us/azure/found
 2. The reflector reads the results and produces a candidate that fixes weak spots
 3. The candidate solves the same dataset and is scored
 4. Steps 2 and 3 repeat, and candidates are ranked by composite score
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="official-loop" />
 
 The composite score normalizes each evaluator's score to 0–1 and averages them. A difference under 0.03 is to be read as noise, and 0.03–0.10 as a moderate improvement ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)). The official blog warns that this value is not the fraction of tasks that passed ([Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)).
 
@@ -80,6 +88,10 @@ The cost page and its estimation formula, on the other hand, never mention scree
 
 The same page says that during optimization the service puts the candidate's configuration into `OPTIMIZATION_CONFIG`. The sample CLI output in the quickstart says that optimization creates candidates as draft versions of the agent ([quickstart](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)). To adopt a winning candidate, `azd ai agent optimize apply` writes its configuration to `.agent_configs/<candidate ID>/` and adds the candidate ID to the environment variables in `azure.yaml`; `azd deploy` then deploys it.
 
+Taken at their word, the official docs describe this path.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="candidate-delivery" />
+
 ### 1.5 Cost estimates
 
 Costs are estimated in three layers: agent runs, scoring, and reflection. Each call is assumed to use a fixed number of tokens ([costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)).
@@ -92,9 +104,17 @@ Costs are estimated in three layers: agent runs, scoring, and reflection. Each c
 
 For example, with two candidates, 20 rows, and two evaluators, the estimate is (1 + 2) × 20 = 60 agent runs, 120 scoring calls, and 12 reflection calls. The number of reflection calls is said to be "determined by the optimization algorithm". For hosted agents the portal shows no upfront estimate. Of the token usage reported afterwards, the agent's share is recorded only when the agent's evaluation sample or trace includes usage.
 
+In the page's example, scoring makes the most calls and reflection uses the most tokens per call.
+
+<AgentOptimizerChart name="cost-formula" />
+
 ### 1.6 Does the improvement hold on unseen data?
 
 The last step of the quickstart checks the improvement by running the same evaluation used for optimization again ([quickstart](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)). An official blog post states plainly that this is not a test on unseen data and recommends comparing on data held out separately ([Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)). The development team also reports a case where the reflector proposed a change that passed on the evaluation set but regressed outside it ([Bhaduria et al. 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)).
+
+The two ways of checking, side by side:
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="holdout-advice" />
 
 ## 2. What the code and API definitions say
 
@@ -108,17 +128,29 @@ In the code, the resolution order matches the table in section 1.4, with a few m
 - The second source, the resolver API, fetches the configuration from `OPTIMIZATION_RESOLVE_ENDPOINT` plus `/candidates/<candidate ID>/config`, fetches the skill files too, and writes everything to the local `.agent_configs/<candidate ID>/`. The API version is `2025-11-15-preview`. If the fetch fails, an exception is raised and the agent does not start.
 - When reading locally, if the folder named by `OPTIMIZATION_CANDIDATE_ID` does not exist, it only logs a warning and reads `baseline/`. You can believe you deployed the winning candidate and still be running the baseline if the folder never made it into the deployment.
 
+Here are the second and third paths, including what happens when they fail.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="load-config-internals" />
+
 ### 2.2 Where skill bodies are read
 
 `OptimizationConfig.compose_instructions()` appends only a list of skill names and descriptions to the instructions, not the bodies. When the configuration comes from a local directory, `config.skills` also stays empty and only the skills directory is recorded. The complete example in Learn reloads the skills with `load_skills_from_dir()`, but the official sample's `main.py` does not. In the code, the official sample's baseline gets no skill list in its prompt, and gets one only when a candidate arrives as JSON or through the resolver.
 
 Optimizing a skill body changes nothing if the agent's code gives the model no way to read it. So my agent puts the skill list in its prompt and has a `load_skill` tool that returns a body.
 
+A skill's name and its body reach the model by different paths.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="skill-paths" />
+
 ### 2.3 How far tool descriptions are applied
 
 According to the README, `OptimizationConfig.apply_tool_descriptions()` applies function and parameter descriptions to the tools. The 1.0.0b1 code, however, rewrites only the function description, so optimized parameter descriptions are not applied through this function. My agent does not use it; it passes `tool_definitions` to the model as they are.
 
 The key in `metadata.yaml` that names the tool definitions file is `tools_file` in Learn, but the package reads only `tool_file` and ignores unknown keys. azd prefers `tool_file` and still reads the older `tools_file`. Writing `tools_file` as Learn shows still works, because the package falls back to the default file name `tools.json`; the problem only surfaces if you rename the file.
+
+Both points, how descriptions are applied and which key names the tool file, in one figure:
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="tool-description-paths" />
 
 ### 2.4 What the API returns
 
@@ -131,6 +163,10 @@ The definition of the optimization job API (version `v1`) holds much that the of
 - Each candidate carries the reason it was made (`rationale`), attached files (for example `trace_analysis`), the agent version used for evaluation, the ID of the evaluation run (the record of one evaluation in Foundry), and average tokens per task.
 - A job carries tokens and call counts per layer and model, and a work log (`activity_progress`).
 - An estimation API (`agent_optimization_jobs:estimate`) returns only call-count and cost ranges without creating a job.
+
+Of these, the candidate states and the ways a job ends look like this.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="candidate-states" />
 
 The request type in azd also has the number of examples used for screening (`candidate_screening_data_sample_size`) and how many failed screens in a row stop the search (`max_consecutive_failed_candidate_screens`). Trying a few before evaluating all shows up in the API's field names. How many, and which rows, can only be found by running it.
 
@@ -158,6 +194,8 @@ The policy combines tax-included and tax-excluded amounts, currency conversion, 
 
 The policy text and the answer key are generated from one module, so the text the agent reads through its tools and my scoring rules cannot drift apart.
 
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="experiment-setup" />
+
 ### 3.2 All tools are read-only mocks
 
 Tools really run during evaluation too ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)), so each of the five tools just reads and returns JSON bundled with the container.
@@ -169,6 +207,10 @@ Tools really run during evaluation too ([overview](https://learn.microsoft.com/e
 | `get_common_rules` | The common rules |
 | `get_expense_policy` | The policy for one expense category |
 | `get_exchange_rate` | The company exchange rate |
+
+The figure below is the log of the baseline solving validation row val-03. It called the model three times and the tools five times in between.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="review-sequence" />
 
 ### 3.3 The baseline is not broken on purpose
 
@@ -184,6 +226,10 @@ The instructions and tool descriptions are as plain as what a developer would wr
 
 There are two skills, each with a one-line body. I made room for improvement by making the data harder, not by breaking the instructions: the boundary between tax-included and tax-excluded, the one rule compared including tax, date boundaries, and whether a receipt is needed after currency conversion.
 
+The baseline is made of these five files.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="baseline-config" />
+
 ### 3.4 Data
 
 From 25 scenarios I made 25 training rows and 12 validation rows, plus 25 rows the optimizer never sees, for checking whether an improvement holds (the holdout). Every set contains reports that should be approved and reports that should be sent back. Row names such as `train-01` say nothing about their content, so scenario names cannot leak to the optimizer. The holdout was never even registered in Foundry.
@@ -192,11 +238,15 @@ In the first version of the data, the baseline got 84% of the training rows and 
 
 With them, the baseline at temperature 0 got 62% of the training rows and 58% of the validation rows right (means of two and three runs). All 34 wrong runs had the reimbursable amount wrong (the violating lines were wrong in 10, the approver in 4, the decision in 3). Of those 34 amounts, 21 were arithmetic errors: the lines the agent kept did not add up to the amount it gave. Seven were off by 1 to 3 yen, and 6 were the correct sum of the lines it kept after misjudging which lines violated the policy. Results varied even for the same rows and settings: three runs on the validation set scored 25%, 75%, and 75%. On one row, the number of model calls was 5, 7, and 9 across the three runs.
 
+<AgentOptimizerChart name="baseline-errors" />
+
 ### 3.5 Evaluator
 
 I specified one evaluator, the built-in `builtin.task_adherence`, which judges whether a response follows its assigned task and instructions. Following the format in Learn, each dataset row also carries four criteria, each stating the expected value outright, such as "the final answer's reimbursable amount is JPY 18,640 (check item CK-03)". Learn says built-in evaluators score each task-level criterion as pass or fail, and that criteria scores combine with the shared evaluators' scores into the row's score ([dataset and evaluators](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/create-optimizer-dataset)).
 
 Separately, I score the agent's answers mechanically with my own code and compare that with the judge's scoring.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="evaluator-setup" />
 
 ### 3.6 Instrumentation
 
@@ -215,6 +265,10 @@ The events go to an Application Insights resource separate from the one connecte
 
 The agent records a hash of each part of the configuration it receives: the instructions, the tool definitions, and the skills. I match these hashes against the candidate configuration returned by the API. For tools there is also a hash without descriptions, to tell whether the schema changed.
 
+The records went through these steps to become the numbers in this article.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="observation-pipeline" />
+
 ### 3.7 Checking what the reflector sees with marker strings
 
 The reflector's prompt is not visible from outside. So I placed marker strings in four sources, each appearing only in its own source.
@@ -228,6 +282,8 @@ The reflector's prompt is not visible from outside. So I placed marker strings i
 
 If a marker shows up in the instructions, skills, tool descriptions, or change reasons the optimizer produces, the reflector saw that source. If the marker also appeared in the agent's final answers, though, the reflector might have seen it through the answers instead of the source, so I also check that the answers do not contain it. A marker that never shows up does not prove the reflector could not see its source.
 
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="canary-placement" />
+
 ### 3.8 Run conditions
 
 | | Run A | Run B |
@@ -239,6 +295,10 @@ If a marker shows up in the instructions, skills, tool descriptions, or change r
 | Concurrent agent runs | 1 | Not specified |
 
 The agent model was gpt-4.1-mini, the judge gpt-5.4-mini, and the reflector gpt-5.4. Only the judge was deployed as DataZoneStandard: in my subscription, the Global Standard quota for gpt-5.4-mini was taken by other deployments, and DataZone costs 10% more. The agent's `metadata.yaml` said temperature 0, but that did not take effect during optimization (section 5.3). The region was East US 2, and everything ran on December 7, 2026.
+
+The two ways of submitting, and the models both runs shared:
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="run-setups" />
 
 ## 4. Observation 1: what was sent, how many times, in what order
 
@@ -315,6 +375,10 @@ Run B followed the quickstart: an evaluation made with `azd ai eval init`, submi
 
 With a single dataset, the full evaluations also used the 25 training rows. The baseline solved train-01 to train-25 in order. The first screening rows were train-15, 01, and 24, exactly as in run A, so the shuffle seems to use the same seed across jobs. The child in round 2 was accepted, fully evaluated on 22 of the 25 rows, and the job ended once it had one candidate. The three rows left out were the ones the child had solved in screening, train-19, 07, and 06 (the rule in section 4.2). It took 24 minutes and 59 agent runs (25 + 2 rounds × 6 + 22).
 
+Here is run B in the same form as the figure in section 4.1.
+
+<AgentOptimizerChart name="run-b-timeline" />
+
 | | Run A | Run B |
 |---|---|---|
 | Candidate limit | 3 (set) | 1 (default) |
@@ -334,6 +398,8 @@ Run B's gain of 0.021 is within the overview page's noise threshold (under 0.03)
 The baseline and each child candidate tried in the nine rounds (each one an attempt, below) got a draft version of the agent, ten in all. Their names join `draft-` and a creation time in milliseconds, as in `draft-1796647203413`. The CLI also prints "Optimization creates candidate agents as draft versions." when you submit.
 
 Draft versions do not appear in the ordinary version list (`GET /agents/<name>/versions`). They show up with `include_drafts=true`, and you can fetch one's definition by name. The definition was a copy of the deployed version 3 with two environment variables added. My own environment variables, such as the observation log destination, were carried over unchanged.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="draft-versions" />
 
 | Added environment variable | Shape of the value |
 |---|---|
@@ -362,6 +428,10 @@ Laying the paths taken in the two runs over the order in the table in section 1.
 
 The configuration that arrived had no temperature. The package itself can read `temperature` from `metadata.yaml` and from a candidate's JSON, but the optimization API's definition of the baseline has no temperature field. On top of that, `azd ai agent optimize` rewrites `.agent_configs/baseline/metadata.yaml` with four keys (model, instruction_file, skill_dir, tool_file) on every submission; the CLI prints `Baseline saved to .agent_configs\baseline\metadata.yaml`. The `temperature: 0` I had written disappeared in that rewrite on the first submission.
 
+Step by step, this is where the temperature disappears.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="temperature-path" />
+
 So during optimization the agent ran at the model's default temperature. An agent that relies on a temperature in its configuration file is evaluated under different conditions during optimization only. If you want the value fixed, fix it in code. My agent did not, so the local comparisons in chapter 9 also use the default temperature.
 
 ### 5.4 A new session for every batch
@@ -370,9 +440,15 @@ Requests arrived in the Responses format with User-Agent `OpenAI/Python 2.6.1 RA
 
 Both the three-row screening batches and the 10- to 12-row full evaluations arrived with a new session ID per batch, and each started a new process. Run A started 22 processes. A new draft version took 51 to 62 seconds to start a process, and a process took 2 to 3 seconds to get its first request. Three-row batches took 38 seconds on average, and the 12-row batches two and a half minutes.
 
+Zooming in on round 4 shows the parent, the child, and the full evaluation each running in a process of its own, with stretches of no requests in between.
+
+<AgentOptimizerChart name="round-sessions" />
+
 ### 5.5 Draft versions stay
 
 When I listed the versions 51 minutes after run A finished (after run B), all ten of run A's draft versions were still active. Without sessions they should cost nothing, but every attempt adds a version and nothing cleans them up.
+
+<AgentOptimizerChart name="draft-accumulation" />
 
 ## 6. Observation 3: what the judge looked at
 
@@ -390,6 +466,10 @@ The baseline and each accepted candidate come with an attached `results.json`. I
 | Row score (mean) | 0.4 |
 
 For the baseline and candidate 3, the optimizer score was the mean of these row scores (section 4.2 shows how candidates 1 and 2 differ). Learn says criteria are scored pass or fail (section 3.5), but they got graded scores such as 0.25 and 0.75. `task_adherence` was 0 or 1 with a pass threshold of 1.
+
+Here are the scores for all 12 of the baseline's rows. One row passed task_adherence while scoring 0 on every criterion (val-07).
+
+<AgentOptimizerChart name="row-scores" />
 
 The criteria were scored in calls separate from the evaluation runs. The project's evaluation runs (22 of them: `baseline`, `minibatch_1` to `minibatch_18`, and `candidate_1` to `candidate_3`) contain only `task_adherence` results; criteria scores and reasons appear only in `results.json`. Their tokens were also counted separately (chapter 8).
 
@@ -433,6 +513,10 @@ The screening evaluation runs also keep their `task_adherence` results. Next to 
 
 The child in round 5 passed `task_adherence` on all three rows, got all three wrong, and was rejected. The child in round 9 was the opposite: it failed `task_adherence` on every row and was accepted. Acceptance was most likely decided by the row score, the mean that includes the four criteria. The criteria scores for screening themselves were not available anywhere.
 
+Here are both counts, parent to child, for all nine rounds.
+
+<AgentOptimizerChart name="screening-verdicts" />
+
 Had the optimizer used `task_adherence` alone, it would have chased a score almost unrelated to correctness for this agent, which never shows its tool calls. This time the optimization probably moved toward correctness because the row criteria, which state the expected values, made up four fifths of the row score. If the agent included its tool calls in its Responses output, `task_adherence` might receive the tool record too; the evaluator documentation says the agent's output (`{{sample.output_items}}`) is used for scoring ([Agent evaluators](https://learn.microsoft.com/azure/foundry/concepts/evaluation-evaluators/agent-evaluators)). I did not test this.
 
 ## 7. Observation 4: what was rewritten, and how
@@ -471,11 +555,19 @@ The instructions became a document with headed sections: role, expected input, r
 
 The report ID and receipt number in the examples came from the queries of that round's three screening rows (chapter 10).
 
+Measured heading by heading, the longest section lists, for each expense category, rules taken from past cases.
+
+<AgentOptimizerChart name="instruction-sections" />
+
 ### 7.3 Tool descriptions
 
 When tools were rewritten, only the function and parameter descriptions changed. Types, required fields, and enums stayed the same in every candidate. This matches the overview page and the API definition; the run-and-configure page's "adds enums or required fields" did not happen.
 
 The descriptions turned into guides to when and how to use each tool, including concrete values from the data. Candidate 1's description of `get_exchange_rate` says that in past reviews, amounts such as 24.99 USD and 9.99 EUR were converted to yen at the company rate of the given date, and its `get_expense_report` parameter description says to always pass the report ID, not the receipt number (for example R-262908). Both values came from that round's three screening rows.
+
+Here are the description lengths, tool by tool.
+
+<AgentOptimizerChart name="tool-descriptions" />
 
 ### 7.4 Skills
 
@@ -491,6 +583,10 @@ The rejected per-person-check from round 3 contained a rule that contradicts the
 ```
 
 (It says that exactly JPY 10,000 per person is allowed and JPY 10,001 or more is a violation, and gives an example where JPY 22,002 including tax for two people is JPY 20,001 excluding tax, about JPY 10,000.5 per person, and therefore over the cap.)
+
+Side by side, the policy's verdict and this rule's verdict:
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="per-person-rule" />
 
 The policy truncates per-person amounts to whole yen, so JPY 10,000.5 is JPY 10,000 and not a violation. The same body also had a meeting-cost section headed "the cap one can infer from the examples". The reflector seems to have inferred rules from the examples at hand rather than from the policy text. This candidate failed screening.
 
@@ -516,12 +612,7 @@ The job result has two gpt-5.4-mini entries, with the model names `gpt-5.4-mini-
 
 Per call, the gap from the cost page's assumptions (section 1.5) becomes clear.
 
-| Role | Assumed (input / output) | Measured (input / output) |
-|---|---|---|
-| Agent run | 2,000 / 400 | 13,624 / 714 |
-| Judge (task_adherence) | 3,000 / 120 | 2,017 / 127 |
-| Judge (criteria, assuming 98 rows × 4 = 392 calls) | — | 1,886 / 57 |
-| Reflector (assuming one call per round) | 6,000 / 2,000 | 7,666 / 1,869 |
+<AgentOptimizerChart name="tokens-per-call" />
 
 The agent called the model 4.7 times per run on average (2 to 9 times), and the conversation grew with each call, so its input tokens were seven times the assumption (output: 1.8 times). 69% of its input hit the prompt cache. Per call, the judge and the reflector were close to the assumptions.
 
@@ -606,6 +697,8 @@ Checked on December 7, 2026. I treat as authoritative the latest Learn, the `--h
 ## 12. Summary
 
 Here are the opening questions, answered from the observations.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="summary-map" />
 
 1. **What is sent, how many times, in what order.** It followed the GEPA procedure. After a full evaluation of the baseline, each round had a parent and a child solve the same three training rows, and the child was fully evaluated only if it was accepted. "Try on a few, then evaluate all" really happens, and a few means three rows. The full evaluation, however, skipped the rows at the screening rows' positions, and the optimizer score was not a comparison with the baseline on the same rows. Run A had 98 agent runs, twice the cost page's formula.
 2. **How a candidate's configuration arrives.** Each candidate got a draft version copied from the deployed version, and `load_config()` fetched its configuration from the resolver. `OPTIMIZATION_CONFIG` was not used. The configuration carried no temperature, and the CLI removed it from my local `metadata.yaml` as well.

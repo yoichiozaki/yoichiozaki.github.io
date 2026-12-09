@@ -30,9 +30,23 @@ type Coverage = {
 type StageCosts = { agent: number; evaluation: number; optimization: number; total: number };
 type Repeats = { by_repeat: number[]; mean: number };
 type Paired = { rows: number; base: Repeats; candidate: Repeats; difference: number; ci95: number[] };
+type Timeline = { created: string; end_min: number; states: StateSpan[]; batches: Batch[] };
+type Session = {
+  kind: "parent" | "child" | "full";
+  agent_version: string;
+  requests: number;
+  new_version: boolean;
+  version_created: number;
+  process_start: number;
+  first_request: number;
+  end: number;
+};
+type Tokens = { input: number; output: number };
+type PerCall = Tokens & { calls: number; calls_assumed: boolean; cached_share?: number };
+type Stage = "agent" | "evaluation" | "optimization";
 type Figures = {
   run_a: {
-    timeline: { created: string; end_min: number; states: StateSpan[]; batches: Batch[] };
+    timeline: Timeline;
     coverage: Coverage;
     agent_runs: {
       formula: { baseline: number; candidates: number; total: number };
@@ -48,13 +62,60 @@ type Figures = {
     };
     component_lengths: { component: string; baseline: number; rewrites: { round: number; chars: number }[] }[];
     canaries: { round: number; components: string[]; hits: Record<string, string[]> }[];
+    startup: {
+      processes: number;
+      new_versions: number;
+      new_version_to_process_s: number[];
+      process_to_first_request_s: number[];
+      batch_s: Record<string, { batches: number; mean: number }>;
+    };
+    round_sessions: { round: number; candidate: string; sessions: Session[] };
+    row_scores: { avg_score: number; rows: { row: string; scores: Record<string, number>; composite: number }[] };
+    screening_verdicts: {
+      round: number;
+      task_adherence: { parent: number; child: number };
+      exact: { parent: number; child: number };
+      accepted: boolean;
+    }[];
+    instruction_sections: { chars: number; baseline_chars: number; sections: { heading: string | null; chars: number }[] };
+    tool_descriptions: {
+      tools: {
+        tool: string;
+        baseline: { function: number; parameters: number };
+        rewrites: { round: number; function: number; parameters: number }[];
+      }[];
+      schema_changed: boolean;
+    };
+    tokens_per_call: {
+      assumed: Record<Stage, Tokens>;
+      measured: Record<"agent" | "task_adherence" | "criteria" | "optimization", PerCall>;
+      model_calls_per_run: { mean: number; min: number; max: number };
+    };
   };
-  run_b: { coverage: Coverage };
+  run_b: { timeline: Timeline; coverage: Coverage };
   judge_agreement: {
     task_adherence: Record<"run_a" | "run_b", { agreement: number; rows: number }>;
     criteria: { field: string; agreement: number; rows: number }[];
   };
   holdout: Record<"run_a_validation" | "run_a_holdout" | "run_b_holdout", Paired>;
+  cost_formula_example: {
+    rows: number;
+    candidates: number;
+    evaluators: number;
+    stages: Record<Stage, { calls: number; input_per_call: number; output_per_call: number }>;
+  };
+  baseline_errors: {
+    sizes: Record<"train" | "validation" | "holdout", number>;
+    accuracy: Record<"first" | "final", Record<"train" | "validation", { exact: number; runs: number }>>;
+    runs: number;
+    wrong_by_field: Record<"decision" | "violations" | "reimbursable_jpy" | "approver", number>;
+    reimbursable_errors: Record<"arithmetic" | "off_by_1_to_3_yen" | "follows_own_violations", number>;
+  };
+  draft_versions: {
+    runs: Record<"run_a" | "run_b", { start_min: number; end_min: number }>;
+    versions: { version: string; draft: boolean; created_min: number }[];
+    listing: { versions: number; drafts: number; active: number };
+  };
 };
 
 const figures = rawFigures as unknown as Figures;
@@ -158,7 +219,9 @@ function Axis({
       {ticks.map((tick, index) => (
         <span
           key={tick}
-          className={`absolute top-1 whitespace-nowrap ${index === 0 && min === 0 ? "" : "-translate-x-1/2"}`}
+          className={`absolute top-1 whitespace-nowrap ${
+            index === 0 && min === 0 ? "" : index === ticks.length - 1 && tick === max ? "-translate-x-full" : "-translate-x-1/2"
+          }`}
           style={{ left: at(tick, max, min) }}
         >
           {format(tick)}
@@ -193,11 +256,18 @@ function Row({ label, sub, children }: { label: ReactNode; sub?: ReactNode; chil
   );
 }
 
-function AxisRow(props: { ticks: number[]; max: number; min?: number; format: (tick: number) => string }) {
+function AxisRow({ inset, ...props }: { ticks: number[]; max: number; min?: number; format: (tick: number) => string; inset?: string }) {
   return (
     <div className="sm:contents">
       <div aria-hidden className="hidden sm:block" />
-      <Axis {...props} />
+      {inset ? (
+        <div className="grid items-center gap-x-2" style={{ gridTemplateColumns: `${inset} minmax(0, 1fr)` }}>
+          <span aria-hidden />
+          <Axis {...props} />
+        </div>
+      ) : (
+        <Axis {...props} />
+      )}
     </div>
   );
 }
@@ -207,6 +277,21 @@ function GroupHeading({ children }: { children: ReactNode }) {
 }
 
 type Segment = { key: string; value: number; color: string; text: string; tip: string };
+
+/** A bar's value just past its end, or inside the bar when the bar nearly fills the track. */
+function EndLabel({ value, max, children }: { value: number; max: number; children: ReactNode }) {
+  const inside = value / max > 0.8;
+  return (
+    <span
+      className={`absolute top-1/2 -translate-y-1/2 whitespace-nowrap text-[11px] tabular-nums ${
+        inside ? "-translate-x-full pr-1.5 font-medium text-stone-950" : "pl-1.5 text-foreground"
+      }`}
+      style={{ left: at(value, max) }}
+    >
+      {children}
+    </span>
+  );
+}
 
 function StackedBar({ segments, max, ticks, total }: { segments: Segment[]; max: number; ticks: number[]; total: string }) {
   const sum = segments.reduce((acc, segment) => acc + segment.value, 0);
@@ -237,9 +322,10 @@ function StackedBar({ segments, max, ticks, total }: { segments: Segment[]; max:
 
 /* ── 4.1 Run A timeline ─────────────────────────────────── */
 
-function RunTimeline({ lang }: { lang: Lang }) {
-  const { created, end_min: endMin, states, batches } = figures.run_a.timeline;
+function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
+  const { created, end_min: endMin, states, batches } = figures[run].timeline;
   const ja = lang === "ja";
+  const name = run === "run_a" ? "Run A" : "Run B";
   const W = 680;
   const H = 164;
   const X0 = 132;
@@ -304,16 +390,24 @@ function RunTimeline({ lang }: { lang: Lang }) {
   const parents = batches.filter((b) => b.kind === "parent");
   const childBatches = batches.filter((b) => b.kind === "child");
   const mid = (b: Span) => x((b.start_min + b.end_min) / 2);
-  const summary = ja
-    ? `Run A の ${num(lang, endMin, 1)} 分。ベースラインの全件評価のあと、候補 1 と候補 2 の生成中にはそれぞれ 4 ラウンド、候補 3 の生成中には 1 ラウンドの screening があり、受理されたラウンド 4・8・9 のあとにだけ全件評価が続く。`
-    : `Run A's ${num(lang, endMin, 1)} minutes. After the baseline's full evaluation, four screening rounds ran while candidate 1 and candidate 2 were each "generating", and one while candidate 3 was. A full evaluation followed only the accepted rounds 4, 8, and 9.`;
+  const lastLabelled = Math.floor(T / 10) * 10;
+  const acceptedRounds = childBatches.filter((b) => b.accepted).map((b) => b.round);
+  const fullRows = full.map((b) => b.rows);
+  const summary =
+    run === "run_a"
+      ? ja
+        ? `Run A の ${num(lang, endMin, 1)} 分。ベースラインの全件評価のあと、候補 1 と候補 2 の生成中にはそれぞれ 4 ラウンド、候補 3 の生成中には 1 ラウンドの screening があり、受理されたラウンド 4・8・9 のあとにだけ全件評価が続く。`
+        : `Run A's ${num(lang, endMin, 1)} minutes. After the baseline's full evaluation, four screening rounds ran while candidate 1 and candidate 2 were each "generating", and one while candidate 3 was. A full evaluation followed only the accepted rounds 4, 8, and 9.`
+      : ja
+        ? `Run B の ${num(lang, endMin, 1)} 分。ベースラインの全件評価（${fullRows[0]} 行）のあと、候補 1 の生成中に ${childBatches.length} ラウンドの screening があり、受理されたラウンド ${acceptedRounds.join("・")} のあとに全件評価（${fullRows[1]} 行）が続く。`
+        : `Run B's ${num(lang, endMin, 1)} minutes. After the baseline's full evaluation (${fullRows[0]} rows), ${childBatches.length} screening rounds ran while candidate 1 was "generating", and a full evaluation (${fullRows[1]} rows) followed the accepted round ${acceptedRounds.join(", ")}.`;
 
   return (
     <Figure
       caption={
         ja
-          ? `Run A の ${num(lang, Math.floor(endMin))} 分：API の状態とエージェントへの依頼`
-          : `Run A's ${num(lang, Math.floor(endMin))} minutes: API states and the agent's requests`
+          ? `${name} の ${num(lang, Math.floor(endMin))} 分：API の状態とエージェントへの依頼`
+          : `${name}'s ${num(lang, Math.floor(endMin))} minutes: API states and the agent's requests`
       }
       legend={[
         { label: ja ? "API：評価中" : "API: evaluating", swatch: square("bg-[#8eaed0]/30 dark:bg-[#7f9fc2]/30") },
@@ -475,7 +569,7 @@ function RunTimeline({ lang }: { lang: Lang }) {
               />
               {minute % 10 === 0 && (
                 <text x={x(minute)} y={bandBottom + 19} textAnchor="middle" fontSize={10} className="fill-muted-foreground">
-                  {minute === 40 ? (ja ? "40 分" : "40 min") : minute}
+                  {minute === lastLabelled ? (ja ? `${minute} 分` : `${minute} min`) : minute}
                 </text>
               )}
             </g>
@@ -1130,14 +1224,871 @@ function Canaries({ lang }: { lang: Lang }) {
   );
 }
 
+/* ── 1.5 The cost page's formula ────────────────────────── */
+
+function CostFormula({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const example = figures.cost_formula_example;
+  const { agent, evaluation, optimization } = example.stages;
+  const callMax = 160;
+  const callTicks = [0, 40, 80, 120, 160];
+  const tokenMax = 9000;
+  const tokenTicks = [0, 2000, 4000, 6000, 8000];
+  const calls = (value: number) => (ja ? `${num(lang, value)} 回` : num(lang, value));
+  const roles = [
+    {
+      key: "agent",
+      label: ja ? "エージェントの実行" : "Agent runs",
+      formula: ja
+        ? `(1 + 候補 ${example.candidates} つ) × ${example.rows} 行`
+        : `(1 + ${example.candidates} candidates) × ${example.rows} rows`,
+      stage: agent,
+    },
+    {
+      key: "evaluation",
+      label: ja ? "採点" : "Judge calls",
+      formula: ja
+        ? `${num(lang, agent.calls)} 回 × 評価器 ${example.evaluators} つ`
+        : `${num(lang, agent.calls)} runs × ${example.evaluators} evaluators`,
+      stage: evaluation,
+    },
+    {
+      key: "optimization",
+      label: ja ? "反省" : "Reflection calls",
+      formula: ja ? "アルゴリズムが決める（例の値）" : "Set by the algorithm (the example's value)",
+      stage: optimization,
+    },
+  ];
+
+  return (
+    <Figure
+      caption={
+        ja
+          ? `費用のページの見積もり式（候補 ${example.candidates} つ、データ ${example.rows} 行、評価器 ${example.evaluators} つの例）`
+          : `The cost page's formula, for its example of ${example.candidates} candidates, ${example.rows} rows, and ${example.evaluators} evaluators`
+      }
+      legend={[
+        { label: ja ? "入力トークン" : "Input tokens", swatch: square(FILL.stone) },
+        { label: ja ? "出力トークン" : "Output tokens", swatch: square(FILL.sand) },
+      ]}
+      note={
+        ja
+          ? "数字はすべて費用のページの例と想定値。反省の回数には式がなく、例の値を示した。役割ごとのトークン数に、その役割のモデルの単価を掛けたものが費用になる。"
+          : "All numbers are the cost page's example and assumptions. The page gives no formula for reflection calls; the bar shows its example. Each role's tokens times its model's price gives the cost."
+      }
+    >
+      <Rows wide>
+        <GroupHeading>{ja ? "呼び出しの回数" : "Calls"}</GroupHeading>
+        {roles.map((role) => (
+          <Row key={role.key} label={role.label} sub={role.formula}>
+            <StackedBar
+              max={callMax}
+              ticks={callTicks}
+              total={calls(role.stage.calls)}
+              segments={[
+                { key: "calls", value: role.stage.calls, color: FILL.blue, text: "", tip: `${role.label}: ${calls(role.stage.calls)}` },
+              ]}
+            />
+          </Row>
+        ))}
+        <AxisRow ticks={callTicks} max={callMax} format={(tick) => num(lang, tick)} />
+        <GroupHeading>{ja ? "1 回あたりのトークン（固定の想定値）" : "Tokens per call (fixed assumptions)"}</GroupHeading>
+        {roles.map((role) => {
+          const { input_per_call: input, output_per_call: output } = role.stage;
+          return (
+            <Row
+              key={`${role.key}-tokens`}
+              label={role.label}
+              sub={ja ? `入力 ${num(lang, input)}・出力 ${num(lang, output)}` : `${num(lang, input)} in, ${num(lang, output)} out`}
+            >
+              <StackedBar
+                max={tokenMax}
+                ticks={tokenTicks}
+                total={num(lang, input + output)}
+                segments={[
+                  { key: "input", value: input, color: FILL.stone, text: num(lang, input), tip: `${role.label}: ${ja ? "入力" : "input"} ${num(lang, input)}` },
+                  { key: "output", value: output, color: FILL.sand, text: num(lang, output), tip: `${role.label}: ${ja ? "出力" : "output"} ${num(lang, output)}` },
+                ]}
+              />
+            </Row>
+          );
+        })}
+        <AxisRow ticks={tokenTicks} max={tokenMax} format={(tick) => num(lang, tick)} />
+      </Rows>
+    </Figure>
+  );
+}
+
+/* ── 3.4 Data and the baseline's errors ─────────────────── */
+
+function BaselineErrors({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { sizes, accuracy, wrong_by_field: wrong, reimbursable_errors: reasons, runs } = figures.baseline_errors;
+  const total = sizes.train + sizes.validation + sizes.holdout;
+  const splits = [
+    { key: "train", label: ja ? "訓練用" : "Training", value: sizes.train, color: FILL.blue },
+    { key: "validation", label: ja ? "検証用" : "Validation", value: sizes.validation, color: FILL.sage },
+    { key: "holdout", label: ja ? "ホールドアウト" : "Holdout", value: sizes.holdout, color: FILL.stone },
+  ];
+  const rateTicks = [0, 0.25, 0.5, 0.75, 1];
+  const rates = (["train", "validation"] as const).map((split) => ({
+    split,
+    label: splits.find((s) => s.key === split)?.label ?? split,
+    first: accuracy.first[split].exact,
+    final: accuracy.final[split].exact,
+    repeats: accuracy.final[split].runs / sizes[split],
+  }));
+  const reasonMax = 25;
+  const reasonTicks = [0, 5, 10, 15, 20, 25];
+  const reasonRows = [
+    {
+      key: "arithmetic",
+      label: ja ? "計算違い" : "Arithmetic",
+      sub: ja ? "残した明細を足しても、答えた額にならない" : "The lines it kept don't add up to its amount",
+      value: reasons.arithmetic,
+    },
+    {
+      key: "off",
+      label: ja ? "1〜3 円のずれ" : "Off by 1–3 yen",
+      sub: ja ? "換算や 1 人あたりの金額の端数" : "Rounding of a converted or per-person amount",
+      value: reasons.off_by_1_to_3_yen,
+    },
+    {
+      key: "judgment",
+      label: ja ? "違反の判断の誤り" : "Wrong violation calls",
+      sub: ja ? "誤った判断どおりに足した額" : "The sum of the lines it wrongly kept or rejected",
+      value: reasons.follows_own_violations,
+    },
+  ];
+  const times = (value: number) => (ja ? `${num(lang, value)} 回` : num(lang, value));
+
+  return (
+    <Figure
+      caption={
+        ja
+          ? "データの行数、ベースラインの正解率、精算可能額の誤りの内訳"
+          : "The data, the baseline's exact-match rate, and why its amounts were wrong"
+      }
+      legend={[
+        { label: ja ? "最初の版のデータ" : "First version of the data", swatch: disc("bg-stone-400 dark:bg-stone-500") },
+        { label: ja ? "境目の明細を足した後" : "After adding boundary lines", swatch: disc(FILL.coral) },
+      ]}
+      note={
+        ja
+          ? `正解は 4 項目すべての一致。手元で temperature 0 で解かせた値で、足した後は訓練用が ${num(lang, rates[0].repeats)} 回、検証用が ${num(lang, rates[1].repeats)} 回の平均。足した後の ${runs} 回のうち、ほかの項目の誤りは違反明細 ${wrong.violations} 回、承認者 ${wrong.approver} 回、判定 ${wrong.decision} 回だった。`
+          : `Correct means all four fields match. Local runs at temperature 0; after the change, the mean of ${rates[0].repeats} runs (training) and ${rates[1].repeats} runs (validation). Of those ${runs} runs, other fields were wrong ${wrong.violations} times (violating lines), ${wrong.approver} (approver), and ${wrong.decision} (decision).`
+      }
+    >
+      <Rows wide>
+        <GroupHeading>{ja ? `データの行数（合計 ${total} 行）` : `Rows in each dataset (${total} in all)`}</GroupHeading>
+        {splits.map((split) => (
+          <Row
+            key={split.key}
+            label={split.label}
+            sub={split.key === "holdout" ? (ja ? "Foundry に登録しない" : "Never uploaded to Foundry") : undefined}
+          >
+            <StackedBar
+              max={30}
+              ticks={[0, 10, 20, 30]}
+              total={ja ? `${split.value} 行` : `${split.value} rows`}
+              segments={[{ key: split.key, value: split.value, color: split.color, text: "", tip: `${split.label}: ${split.value}` }]}
+            />
+          </Row>
+        ))}
+        <GroupHeading>{ja ? "ベースラインの正解率" : "Baseline exact-match rate"}</GroupHeading>
+        {rates.map((rate) => (
+          <Row key={rate.split} label={rate.label} sub={`${percent(lang, rate.first, 0)} → ${percent(lang, rate.final, 0)}`}>
+            <div className="relative h-7">
+              <Gridlines ticks={rateTicks} max={1} />
+              <span
+                aria-hidden
+                className="absolute top-1/2 h-0.5 -translate-y-1/2 bg-muted-foreground/50"
+                style={{
+                  left: at(Math.min(rate.first, rate.final), 1),
+                  width: width(Math.min(rate.first, rate.final), Math.max(rate.first, rate.final), 1),
+                }}
+              />
+              <span
+                title={`${ja ? "最初の版" : "First version"}: ${percent(lang, rate.first)}`}
+                className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background bg-stone-400 dark:bg-stone-500"
+                style={{ left: at(rate.first, 1) }}
+              />
+              <span
+                title={`${ja ? "足した後" : "After the change"}: ${percent(lang, rate.final)}`}
+                className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background bg-accent"
+                style={{ left: at(rate.final, 1) }}
+              />
+            </div>
+          </Row>
+        ))}
+        <AxisRow ticks={rateTicks} max={1} format={(tick) => percent(lang, tick, 0)} />
+        <GroupHeading>
+          {ja
+            ? `精算可能額を誤った ${wrong.reimbursable_jpy} 回の内訳（足した後の ${runs} 回のうち）`
+            : `The ${wrong.reimbursable_jpy} wrong amounts, by cause (of ${runs} runs after the change)`}
+        </GroupHeading>
+        {reasonRows.map((reason) => (
+          <Row key={reason.key} label={reason.label} sub={reason.sub}>
+            <StackedBar
+              max={reasonMax}
+              ticks={reasonTicks}
+              total={times(reason.value)}
+              segments={[{ key: reason.key, value: reason.value, color: FILL.coral, text: "", tip: `${reason.label}: ${times(reason.value)}` }]}
+            />
+          </Row>
+        ))}
+        <AxisRow ticks={reasonTicks} max={reasonMax} format={(tick) => num(lang, tick)} />
+      </Rows>
+    </Figure>
+  );
+}
+
+/* ── 5.4 The processes of one round ─────────────────────── */
+
+function RoundSessions({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { round, candidate, sessions } = figures.run_a.round_sessions;
+  const stats = figures.run_a.startup;
+  const W = 680;
+  const X0 = 150;
+  const X1 = 660;
+  const T = Math.ceil(Math.max(...sessions.map((s) => s.end)) / 60) * 60;
+  const x = (seconds: number) => X0 + (seconds / T) * (X1 - X0);
+  const top = 40;
+  const ROW = 42;
+  const BAR = 14;
+  const y = (index: number) => top + index * ROW;
+  const axisY = y(sessions.length) - 10;
+  const H = axisY + 26;
+  const seconds = (value: number) => (ja ? `${num(lang, value)} 秒` : `${num(lang, value)} s`);
+  const n = candidateNumber(candidate);
+  const name = (s: Session) =>
+    s.kind === "parent"
+      ? ja
+        ? "親（ベースライン）"
+        : "Parent (baseline)"
+      : s.kind === "child"
+        ? ja
+          ? "子（新しいドラフト版）"
+          : "Child (new draft)"
+        : ja
+          ? `候補 ${n} の全件評価`
+          : `Candidate ${n}, full evaluation`;
+  const fill = (s: Session) =>
+    s.kind === "parent" ? "fill-[#97bfa3] dark:fill-[#86ad93]" : s.kind === "child" ? "fill-accent" : "fill-[#8eaed0] dark:fill-[#7f9fc2]";
+  const quiet = sessions.slice(1).map((next, index) => {
+    const previous = sessions[index];
+    return { from: previous.end, to: next.new_version ? next.version_created : next.process_start };
+  });
+  const range = (pair: number[], digits = 0) => span(lang, num(lang, pair[0], digits), num(lang, pair[1], digits));
+  const summary = ja
+    ? `ラウンド ${round} では、親、子、候補 ${n} の全件評価が、それぞれ別のプロセスで順に動いた。子のドラフト版ができてからプロセスが起動するまでに ${seconds(Math.round(sessions[1].process_start - sessions[1].version_created))} かかった。`
+    : `In round ${round}, the parent, the child, and candidate ${n}'s full evaluation each ran in a process of its own, one after another. The child's process started ${seconds(Math.round(sessions[1].process_start - sessions[1].version_created))} after its draft version was created.`;
+
+  return (
+    <Figure
+      caption={
+        ja
+          ? `ラウンド ${round} を拡大：親、子、全件評価は別々のプロセスで動いた`
+          : `Round ${round} up close: the parent, the child, and the full evaluation each ran in its own process`
+      }
+      legend={[
+        { label: ja ? "起動から最初の依頼まで" : "Start-up to first request", swatch: square(FILL.stone) },
+        { label: ja ? "親が解いた 3 行" : "Parent, 3 rows", swatch: square(FILL.sage) },
+        { label: ja ? "子が解いた 3 行（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
+        { label: ja ? "全件評価" : "Full evaluation", swatch: square(FILL.blue) },
+        {
+          label: ja ? "ドラフト版の作成から起動まで" : "Draft created to process start",
+          swatch: <span aria-hidden className="inline-block w-4 shrink-0 border-t-2 border-dashed border-muted-foreground" />,
+        },
+      ]}
+      note={
+        ja
+          ? `横軸は親のプロセスが起動してからの秒数。Run A の ${stats.processes} 個のプロセス全体では、新しいドラフト版ができてから起動までが ${range(stats.new_version_to_process_s)} 秒（${stats.new_versions} 回）、起動から最初の依頼までが ${range(stats.process_to_first_request_s, 1)} 秒、3 件のバッチは平均 ${num(lang, stats.batch_s["3"].mean)} 秒だった。依頼のない間に Agent Optimizer の側で何が起きているかは、エージェントからは見えない。`
+          : `Seconds since the parent's process started. Across run A's ${stats.processes} processes, a new draft version took ${range(stats.new_version_to_process_s)} s to get a process (${stats.new_versions} times), a process took ${range(stats.process_to_first_request_s, 1)} s to get its first request, and a three-request batch took ${num(lang, stats.batch_s["3"].mean)} s on average. What Agent Optimizer does while no requests arrive is not visible from the agent.`
+      }
+    >
+      <div className="overflow-x-auto">
+        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[600px]" role="img" aria-label={summary}>
+          {quiet.map((gap) => (
+            <g key={`gap-${gap.from}`}>
+              <rect x={x(gap.from)} y={top - 22} width={x(gap.to) - x(gap.from)} height={axisY - top + 22} className="fill-stone-400 opacity-15" />
+              <text x={(x(gap.from) + x(gap.to)) / 2} y={top - 26} textAnchor="middle" fontSize={10.5} className="fill-muted-foreground">
+                {ja ? `依頼なし ${seconds(Math.round(gap.to - gap.from))}` : `No requests, ${seconds(Math.round(gap.to - gap.from))}`}
+              </text>
+            </g>
+          ))}
+          {sessions.map((session, index) => {
+            const row = y(index);
+            const handling = session.end - session.first_request;
+            return (
+              <g key={session.kind}>
+                <text x={X0 - 10} y={row + 4} textAnchor="end" fontSize={11} className="fill-foreground">
+                  {name(session)}
+                </text>
+                <text x={X0 - 10} y={row + 17} textAnchor="end" fontSize={10} className="fill-muted-foreground">
+                  {ja ? `${session.requests} 件` : `${session.requests} requests`}
+                </text>
+                {session.new_version && (
+                  <g>
+                    <line
+                      x1={x(session.version_created)}
+                      x2={x(session.process_start)}
+                      y1={row + BAR / 2 - 3}
+                      y2={row + BAR / 2 - 3}
+                      className="stroke-muted-foreground"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                    />
+                    <circle cx={x(session.version_created)} cy={row + BAR / 2 - 3} r={3.5} className="fill-muted-foreground" />
+                    <text
+                      x={(x(session.version_created) + x(session.process_start)) / 2}
+                      y={row - 4}
+                      textAnchor="middle"
+                      fontSize={10}
+                      className="fill-muted-foreground"
+                    >
+                      {ja
+                        ? `起動を待つ ${seconds(Math.round(session.process_start - session.version_created))}`
+                        : `Waiting ${seconds(Math.round(session.process_start - session.version_created))}`}
+                    </text>
+                  </g>
+                )}
+                <rect
+                  x={x(session.process_start)}
+                  y={row - 3}
+                  width={x(session.first_request) - x(session.process_start)}
+                  height={BAR}
+                  className="fill-stone-300 dark:fill-stone-400"
+                >
+                  <title>
+                    {ja
+                      ? `起動から最初の依頼まで ${seconds(session.first_request - session.process_start)}`
+                      : `Start-up to first request: ${seconds(session.first_request - session.process_start)}`}
+                  </title>
+                </rect>
+                <rect
+                  x={x(session.first_request)}
+                  y={row - 3}
+                  width={x(session.end) - x(session.first_request)}
+                  height={BAR}
+                  rx={2}
+                  className={fill(session)}
+                >
+                  <title>{`${name(session)}: ${seconds(handling)}`}</title>
+                </rect>
+                <text x={x(session.end) + 5} y={row + 8} fontSize={10.5} className="fill-foreground">
+                  {seconds(Math.round(handling))}
+                </text>
+              </g>
+            );
+          })}
+          <line x1={X0} x2={X1} y1={axisY} y2={axisY} className="stroke-muted-foreground" strokeWidth={1} />
+          {Array.from({ length: T / 30 + 1 }, (_, i) => i * 30).map((tick) => (
+            <g key={`tick-${tick}`}>
+              <line x1={x(tick)} x2={x(tick)} y1={axisY} y2={axisY + (tick % 60 === 0 ? 5 : 3)} className="stroke-muted-foreground" strokeWidth={1} />
+              {tick % 60 === 0 && (
+                <text x={x(tick)} y={axisY + 16} textAnchor="middle" fontSize={10} className="fill-muted-foreground">
+                  {tick === T ? seconds(tick) : tick}
+                </text>
+              )}
+            </g>
+          ))}
+        </svg>
+      </div>
+    </Figure>
+  );
+}
+
+/* ── 5.5 Draft versions pile up ─────────────────────────── */
+
+function DraftAccumulation({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { runs, versions, listing } = figures.draft_versions;
+  const W = 680;
+  const X0 = 36;
+  const X1 = 548;
+  const Y0 = 168;
+  const Y1 = 30;
+  const first = -5;
+  const last = Math.ceil(runs.run_b.end_min / 10) * 10;
+  const top = Math.ceil(listing.versions / 4) * 4;
+  const x = (minute: number) => X0 + ((minute - first) / (last - first)) * (X1 - X0);
+  const y = (count: number) => Y0 - (count / top) * (Y0 - Y1);
+  const sorted = [...versions].sort((a, b) => a.created_min - b.created_min);
+  const before = sorted.filter((v) => v.created_min <= first);
+  const counts = [{ minute: first, deployed: before.filter((v) => !v.draft).length, drafts: before.filter((v) => v.draft).length }];
+  for (const version of sorted.filter((v) => v.created_min > first)) {
+    const previous = counts[counts.length - 1];
+    counts.push({
+      minute: version.created_min,
+      deployed: previous.deployed + (version.draft ? 0 : 1),
+      drafts: previous.drafts + (version.draft ? 1 : 0),
+    });
+  }
+  counts.push({ ...counts[counts.length - 1], minute: last });
+  const area = (low: (c: (typeof counts)[number]) => number, high: (c: (typeof counts)[number]) => number) => {
+    const upper = [[counts[0].minute, high(counts[0])]];
+    const lower = [[counts[0].minute, low(counts[0])]];
+    for (let i = 1; i < counts.length; i++) {
+      upper.push([counts[i].minute, high(counts[i - 1])], [counts[i].minute, high(counts[i])]);
+      lower.push([counts[i].minute, low(counts[i - 1])], [counts[i].minute, low(counts[i])]);
+    }
+    return `M ${[...upper, ...lower.reverse()].map(([m, c]) => `${x(m)} ${y(c)}`).join(" L ")} Z`;
+  };
+  const end = counts[counts.length - 1];
+  const yTicks = Array.from({ length: top / 4 + 1 }, (_, i) => i * 4);
+  const xTicks = Array.from({ length: Math.floor(last / 20) + 1 }, (_, i) => i * 20);
+  const summary = ja
+    ? `ドラフト版は Run A で ${versions.filter((v) => v.draft && v.created_min <= runs.run_a.end_min).length} 個、Run B で ${listing.drafts - versions.filter((v) => v.draft && v.created_min <= runs.run_a.end_min).length} 個作られ、一覧を取った時点で ${listing.versions} 個のバージョンがすべて active だった。`
+    : `Run A created ${versions.filter((v) => v.draft && v.created_min <= runs.run_a.end_min).length} draft versions and run B ${listing.drafts - versions.filter((v) => v.draft && v.created_min <= runs.run_a.end_min).length}; when listed, all ${listing.versions} versions were active.`;
+
+  return (
+    <Figure
+      caption={ja ? "エージェントのバージョンの数：ドラフト版は試行のたびに増え、減らなかった" : "Agent versions: one more draft per attempt, none removed"}
+      legend={[
+        { label: ja ? "デプロイしたバージョン" : "Deployed versions", swatch: square(FILL.stone) },
+        { label: ja ? "ドラフト版" : "Draft versions", swatch: square(FILL.coral) },
+      ]}
+      note={
+        ja
+          ? "横軸は Run A のジョブを作ってからの経過時間（分）。作成時刻はバージョンの一覧（include_drafts=true）から取った。一覧は Run B のジョブが終わった直後に取った。"
+          : "Minutes since run A's job was created. Creation times come from the version list (include_drafts=true), which was taken right after run B's job finished."
+      }
+    >
+      <div className="overflow-x-auto">
+        <svg viewBox={`0 0 ${W} ${Y0 + 30}`} className="w-full min-w-[560px]" role="img" aria-label={summary}>
+          {(["run_a", "run_b"] as const).map((run) => (
+            <g key={run}>
+              <rect
+                x={x(runs[run].start_min)}
+                y={Y1 - 18}
+                width={x(runs[run].end_min) - x(runs[run].start_min)}
+                height={Y0 - Y1 + 18}
+                className="fill-[#8eaed0] opacity-20 dark:fill-[#7f9fc2]"
+              />
+              <text x={(x(runs[run].start_min) + x(runs[run].end_min)) / 2} y={Y1 - 6} textAnchor="middle" fontSize={11} className="fill-foreground">
+                {`${run === "run_a" ? "Run A" : "Run B"}${ja ? `（${num(lang, Math.floor(runs[run].end_min - runs[run].start_min))} 分）` : ` (${num(lang, Math.floor(runs[run].end_min - runs[run].start_min))} min)`}`}
+              </text>
+            </g>
+          ))}
+          {yTicks.map((tick) => (
+            <g key={`y-${tick}`}>
+              <line x1={X0} x2={X1} y1={y(tick)} y2={y(tick)} className="stroke-border" strokeWidth={1} />
+              <text x={X0 - 6} y={y(tick) + 3.5} textAnchor="end" fontSize={10} className="fill-muted-foreground">
+                {tick}
+              </text>
+            </g>
+          ))}
+          <path d={area(() => 0, (c) => c.deployed)} className="fill-stone-300 dark:fill-stone-400" />
+          <path d={area((c) => c.deployed, (c) => c.deployed + c.drafts)} className="fill-accent" />
+          <line x1={X1} x2={X1} y1={Y1 - 18} y2={Y0} className="stroke-foreground" strokeWidth={1} strokeDasharray="3 3" />
+          <text x={X1 + 8} y={y(end.deployed + end.drafts) + 4} fontSize={11} className="fill-foreground">
+            {ja ? `一覧を取得：${listing.versions} 個` : `Listed: ${listing.versions} versions`}
+          </text>
+          <text x={X1 + 8} y={y(end.deployed + end.drafts) + 19} fontSize={10.5} className="fill-muted-foreground">
+            {ja ? `すべて active` : `all active`}
+          </text>
+          <text x={X1 + 8} y={y(end.deployed + end.drafts / 2) + 4} fontSize={10.5} className="fill-accent">
+            {ja ? `ドラフト版 ${end.drafts}` : `${end.drafts} drafts`}
+          </text>
+          <text x={X1 + 8} y={y(end.deployed / 2) + 4} fontSize={10.5} className="fill-muted-foreground">
+            {ja ? `デプロイ ${end.deployed}` : `${end.deployed} deployed`}
+          </text>
+          <line x1={X0} x2={X1} y1={Y0} y2={Y0} className="stroke-muted-foreground" strokeWidth={1} />
+          {xTicks.map((tick) => (
+            <g key={`x-${tick}`}>
+              <line x1={x(tick)} x2={x(tick)} y1={Y0} y2={Y0 + 4} className="stroke-muted-foreground" strokeWidth={1} />
+              <text x={x(tick)} y={Y0 + 16} textAnchor="middle" fontSize={10} className="fill-muted-foreground">
+                {tick === xTicks[xTicks.length - 1] ? (ja ? `${tick} 分` : `${tick} min`) : tick}
+              </text>
+            </g>
+          ))}
+        </svg>
+      </div>
+    </Figure>
+  );
+}
+
+/* ── 6.1 Five scores per row ────────────────────────────── */
+
+function RowScores({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { rows, avg_score: average } = figures.run_a.row_scores;
+  const columns = [
+    { key: "task_adherence", label: "task_adherence" },
+    { key: "decision", label: ja ? "判定" : "Decision" },
+    { key: "violations", label: ja ? "違反明細" : "Violations" },
+    { key: "reimbursable", label: ja ? "精算可能額" : "Amount" },
+    { key: "approver", label: ja ? "承認者" : "Approver" },
+  ];
+  const tone = (value: number) =>
+    value === 1 ? `${FILL.sage} text-stone-950` : value === 0 ? "bg-muted text-muted-foreground" : `${FILL.sand} text-stone-950`;
+  const grid =
+    "grid grid-cols-[2.9rem_repeat(5,minmax(0,1fr))_2.6rem] items-center gap-1 sm:grid-cols-[3.4rem_repeat(5,minmax(0,1fr))_5.5rem]";
+
+  return (
+    <Figure
+      caption={ja ? "ベースラインの行ごとの点数（検証用 12 行）" : "The baseline's scores, row by row (12 validation rows)"}
+      legend={[
+        { label: "1", swatch: square(FILL.sage) },
+        { label: ja ? "0 と 1 の間" : "Between 0 and 1", swatch: square(FILL.sand) },
+        { label: "0", swatch: square("bg-muted border border-border") },
+      ]}
+      note={
+        ja
+          ? `task_adherence は 0 か 1、行ごとの基準は 0.25、0.8、0.95 のような段階の点数だった。行の点数は 5 つの平均で、12 行の平均 ${average} がベースラインの Agent Optimizer の点数になる。`
+          : `task_adherence is 0 or 1; the row criteria got graded scores such as 0.25, 0.8, and 0.95. A row's score is the mean of the five, and the mean over the 12 rows, ${average}, is the baseline's Agent Optimizer score.`
+      }
+    >
+      <div className="overflow-x-auto">
+        <div className="min-w-[18rem] space-y-1 text-xs tabular-nums">
+          <div className={`${grid} pb-1 text-[11px] leading-tight text-muted-foreground`}>
+            <span />
+            {columns.map((column) => (
+              <span key={column.key} className="text-center [overflow-wrap:anywhere]">
+                {column.label}
+              </span>
+            ))}
+            <span className="text-center">{ja ? "行の点数" : "Row score"}</span>
+          </div>
+          {rows.map((row) => (
+            <div key={row.row} className={grid}>
+              <span className={row.row === "val-01" ? "font-semibold text-foreground" : "text-muted-foreground"}>{row.row}</span>
+              {columns.map((column) => (
+                <span key={column.key} className={`rounded-[3px] py-1 text-center ${tone(row.scores[column.key])}`}>
+                  {row.scores[column.key]}
+                </span>
+              ))}
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden className="relative hidden h-2 flex-1 rounded-full bg-muted sm:block">
+                  <span className={`absolute inset-y-0 left-0 rounded-full ${FILL.blue}`} style={{ width: at(row.composite, 1) }} />
+                </span>
+                <span className="w-full text-right text-foreground sm:w-9">{row.composite}</span>
+              </span>
+            </div>
+          ))}
+          <div className={`${grid} border-t border-border pt-1.5`}>
+            <span className="col-span-6 text-right text-muted-foreground">
+              {ja ? "平均（Agent Optimizer の点数）" : "Mean (Agent Optimizer score)"}
+            </span>
+            <span className="text-right font-semibold text-foreground">{average}</span>
+          </div>
+        </div>
+      </div>
+    </Figure>
+  );
+}
+
+/* ── 6.3 Screening verdicts ─────────────────────────────── */
+
+function ScreeningVerdicts({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const verdicts = figures.run_a.screening_verdicts;
+  const size = 3;
+  const W = 76;
+  const H = 70;
+  const L = 20;
+  const R = 62;
+  const top = 8;
+  const bottom = 52;
+  const y = (value: number) => bottom - (value / size) * (bottom - top);
+
+  return (
+    <Figure
+      caption={
+        ja
+          ? "screening の親と子：task_adherence の合格数と手元の正解数（Run A の 9 ラウンド、各 3 行）"
+          : "Screening parents and children: task_adherence passes and exact matches (run A's nine rounds, three rows each)"
+      }
+      legend={[
+        {
+          label: ja ? "task_adherence の合格数" : "task_adherence passes",
+          swatch: <span aria-hidden className="inline-block w-4 shrink-0 border-t-2 border-dashed border-stone-400 dark:border-stone-500" />,
+        },
+        { label: ja ? "手元の採点の正解数" : "Exact matches (my scoring)", swatch: <span aria-hidden className="inline-block h-0.5 w-4 shrink-0 bg-accent" /> },
+        { label: ja ? "子が受理されたラウンド" : "Round whose child was accepted", swatch: square("border-2 border-accent bg-transparent") },
+      ]}
+      note={
+        ja
+          ? "受理された子は、どれも手元の正解数で親を下回っていない。task_adherence の合格数は、受理されたラウンドでも下がることがあった（ラウンド 4 と 9）。"
+          : "No accepted child had fewer exact matches than its parent. The task_adherence pass count fell even in accepted rounds (4 and 9)."
+      }
+    >
+      <div className="grid grid-cols-3 gap-2 sm:grid-cols-9">
+        {verdicts.map((verdict) => {
+          const label = ja
+            ? `ラウンド ${verdict.round}：task_adherence ${verdict.task_adherence.parent} → ${verdict.task_adherence.child}、正解 ${verdict.exact.parent} → ${verdict.exact.child}、${verdict.accepted ? "受理" : "不採用"}`
+            : `Round ${verdict.round}: task_adherence ${verdict.task_adherence.parent} → ${verdict.task_adherence.child}, exact ${verdict.exact.parent} → ${verdict.exact.child}, ${verdict.accepted ? "accepted" : "rejected"}`;
+          return (
+            <div key={verdict.round} className={`rounded-lg px-1 pb-1.5 pt-1 ${verdict.accepted ? "border-2 border-accent" : "border border-border"}`}>
+              <p className="text-center text-xs text-foreground">{ja ? `ラウンド ${verdict.round}` : `Round ${verdict.round}`}</p>
+              <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={label}>
+                <title>{label}</title>
+                {[0, 1, 2, 3].map((tick) => (
+                  <line key={tick} x1={L} x2={R} y1={y(tick)} y2={y(tick)} className="stroke-border" strokeWidth={1} />
+                ))}
+                <text x={L - 5} y={y(3) + 3} textAnchor="end" fontSize={8} className="fill-muted-foreground">
+                  3
+                </text>
+                <text x={L - 5} y={y(0) + 3} textAnchor="end" fontSize={8} className="fill-muted-foreground">
+                  0
+                </text>
+                <line
+                  x1={L}
+                  y1={y(verdict.task_adherence.parent)}
+                  x2={R}
+                  y2={y(verdict.task_adherence.child)}
+                  className="stroke-stone-400 dark:stroke-stone-500"
+                  strokeWidth={2}
+                  strokeDasharray="4 3"
+                />
+                <circle cx={L} cy={y(verdict.task_adherence.parent)} r={3.5} className="fill-background stroke-stone-400 dark:stroke-stone-500" strokeWidth={1.5} />
+                <circle cx={R} cy={y(verdict.task_adherence.child)} r={3.5} className="fill-background stroke-stone-400 dark:stroke-stone-500" strokeWidth={1.5} />
+                <line x1={L} y1={y(verdict.exact.parent)} x2={R} y2={y(verdict.exact.child)} className="stroke-accent" strokeWidth={2.5} />
+                <circle cx={L} cy={y(verdict.exact.parent)} r={3} className="fill-accent" />
+                <circle cx={R} cy={y(verdict.exact.child)} r={3} className="fill-accent" />
+                <text x={L} y={H - 3} textAnchor="middle" fontSize={9} className="fill-muted-foreground">
+                  {ja ? "親" : "Parent"}
+                </text>
+                <text x={R} y={H - 3} textAnchor="middle" fontSize={9} className="fill-muted-foreground">
+                  {ja ? "子" : "Child"}
+                </text>
+              </svg>
+              <p className={`text-center text-[11px] ${verdict.accepted ? "font-semibold text-accent" : "text-muted-foreground"}`}>
+                {verdict.accepted ? (ja ? "受理" : "Accepted") : ja ? "不採用" : "Rejected"}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+    </Figure>
+  );
+}
+
+/* ── 7.2 Sections of the rewritten instructions ─────────── */
+
+const SECTION_NAMES_EN: Record<string, string> = {
+  最重要ルール: "Most important rules",
+  入力の想定: "Expected input",
+  審査の基本手順: "Basic review steps",
+  出力方針: "Output policy",
+  判定ルール: "Decision rules",
+  承認者の決め方: "Choosing the approver",
+  "規程適用時の具体ルール（ツールで確認した規程が優先）": "Rules for applying the policy (the policy from the tools wins)",
+  税額計算: "Tax calculation",
+  申請期限: "Submission deadline",
+  精算可能額の考え方: "Reimbursable amount",
+  違反明細の書き方: "Writing violating lines",
+  避けるべき誤り: "Mistakes to avoid",
+  回答テンプレートの目安: "Answer template",
+};
+
+function InstructionSections({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { chars, baseline_chars: baseline, sections } = figures.run_a.instruction_sections;
+  const max = 900;
+  const ticks = [0, 200, 400, 600, 800];
+  const name = (heading: string | null) =>
+    heading === null ? (ja ? "冒頭（役割と入力）" : "Opening (role and input)") : ja ? `【${heading}】` : (SECTION_NAMES_EN[heading] ?? heading);
+  const bar = (value: number, color: string, title: string) => (
+    <div className="relative h-4" title={title}>
+      <Gridlines ticks={ticks} max={max} />
+      <span className={`absolute inset-y-0 left-0 rounded-r-[3px] ${color}`} style={{ width: at(value, max) }} />
+      <EndLabel value={value} max={max}>
+        {num(lang, value)}
+      </EndLabel>
+    </div>
+  );
+  const row = "grid grid-cols-1 gap-y-0.5 sm:grid-cols-[13rem_minmax(0,1fr)] sm:items-center sm:gap-x-3";
+
+  return (
+    <Figure
+      caption={
+        ja
+          ? `候補 3 の指示文の中身：見出しごとの文字数（合計 ${num(lang, chars)} 文字）`
+          : `What candidate 3's instructions are made of: characters per section (${num(lang, chars)} in all)`
+      }
+      legend={[
+        { label: ja ? "ベースライン（全文）" : "Baseline (whole text)", swatch: square(FILL.stone) },
+        { label: ja ? "候補 3 の見出しごと" : "Candidate 3, per section", swatch: square(FILL.coral) },
+      ]}
+      note={
+        ja
+          ? "見出しは、指示文に書かれた【】の見出しをそのまま使った。最も長い【規程適用時の具体ルール】は、「過去事例で用いられたルール」として、経費区分ごとの規則と計算の例を並べたもの。"
+          : "Sections are the 【…】 headings written in the instructions. The longest one lists, for each expense category, \"rules used in past cases\" with worked examples."
+      }
+    >
+      <div className="space-y-1.5">
+        <div className={row}>
+          <span className="text-xs leading-snug text-foreground">{ja ? "ベースライン（全文）" : "Baseline (whole text)"}</span>
+          {bar(baseline, FILL.stone, `${ja ? "ベースライン" : "Baseline"}: ${num(lang, baseline)}`)}
+        </div>
+        {sections.map((section, index) => (
+          <div key={section.heading ?? `opening-${index}`} className={row}>
+            <span className="text-xs leading-snug text-foreground">{name(section.heading)}</span>
+            {bar(section.chars, FILL.coral, `${name(section.heading)}: ${num(lang, section.chars)}`)}
+          </div>
+        ))}
+        <div className="sm:grid sm:grid-cols-[13rem_minmax(0,1fr)] sm:gap-x-3">
+          <div aria-hidden className="hidden sm:block" />
+          <Axis ticks={ticks} max={max} format={(tick) => num(lang, tick)} />
+        </div>
+      </div>
+    </Figure>
+  );
+}
+
+/* ── 7.3 Tool descriptions ──────────────────────────────── */
+
+function ToolDescriptions({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { tools, schema_changed: schemaChanged } = figures.run_a.tool_descriptions;
+  const max = 560;
+  const ticks = [0, 100, 200, 300, 400, 500];
+  const line = (label: string, parts: { function: number; parameters: number }) => {
+    const total = parts.function + parts.parameters;
+    return (
+      <div className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-x-2">
+        <span className="text-[11px] text-muted-foreground">{label}</span>
+        <div
+          className="relative h-3"
+          title={`${label}: ${ja ? "関数" : "function"} ${num(lang, parts.function)} + ${ja ? "パラメーター" : "parameters"} ${num(lang, parts.parameters)}`}
+        >
+          <Gridlines ticks={ticks} max={max} />
+          <span className={`absolute inset-y-0 left-0 ${FILL.blue}`} style={{ width: `max(2px, ${at(parts.function, max)})` }} />
+          <span className={`absolute inset-y-0 ${FILL.sand}`} style={{ left: at(parts.function, max), width: at(parts.parameters, max) }} />
+          <EndLabel value={total} max={max}>
+            {num(lang, total)}
+          </EndLabel>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <Figure
+      caption={ja ? "ツールの説明の長さ（Run A、文字数）" : "Length of each tool's descriptions (run A, characters)"}
+      legend={[
+        { label: ja ? "関数の説明" : "Function description", swatch: square(FILL.blue) },
+        { label: ja ? "パラメーターの説明" : "Parameter descriptions", swatch: square(FILL.sand) },
+      ]}
+      note={
+        schemaChanged
+          ? ja
+            ? "スキーマが変わったラウンドがある。"
+            : "Some round changed a schema."
+          : ja
+            ? "型、必須の指定、enum は、どのラウンドでも変わっていない。ベースラインはエージェントに届いた設定の値で、get_common_rules の説明には Agent Optimizer の側で足された「(no parameters)」の 16 文字が含まれる。"
+            : "No round changed a type, a required flag, or an enum. The baseline is the configuration the agent received; get_common_rules includes the 16 characters of \"(no parameters)\" that Agent Optimizer added."
+      }
+    >
+      <Rows wide>
+        {tools.map((tool) => (
+          <Row key={tool.tool} label={<code className="text-[13px]">{tool.tool}</code>}>
+            <div className="space-y-1">
+              {line(ja ? "ベースライン" : "Baseline", tool.baseline)}
+              {tool.rewrites.map((rewrite) => (
+                <Fragment key={rewrite.round}>{line(ja ? `ラウンド ${rewrite.round}` : `Round ${rewrite.round}`, rewrite)}</Fragment>
+              ))}
+            </div>
+          </Row>
+        ))}
+      </Rows>
+    </Figure>
+  );
+}
+
+/* ── 8.1 Tokens per call ────────────────────────────────── */
+
+function TokensPerCall({ lang }: { lang: Lang }) {
+  const ja = lang === "ja";
+  const { assumed, measured, model_calls_per_run: perRun } = figures.run_a.tokens_per_call;
+  const roles = [
+    { key: "agent", label: ja ? "エージェントの実行" : "Agent run", assumed: assumed.agent, measured: measured.agent },
+    { key: "adherence", label: ja ? "採点（task_adherence）" : "Judge (task_adherence)", assumed: assumed.evaluation, measured: measured.task_adherence },
+    { key: "criteria", label: ja ? "採点（行ごとの基準）" : "Judge (row criteria)", assumed: null, measured: measured.criteria },
+    { key: "reflection", label: ja ? "反省" : "Reflection", assumed: assumed.optimization, measured: measured.optimization },
+  ];
+  const panels = [
+    { key: "input" as const, title: ja ? "入力トークン" : "Input tokens", max: 15000, ticks: [0, 5000, 10000, 15000] },
+    { key: "output" as const, title: ja ? "出力トークン" : "Output tokens", max: 2200, ticks: [0, 500, 1000, 1500, 2000] },
+  ];
+  const calls = (value: PerCall) =>
+    ja ? `${num(lang, value.calls)} 回${value.calls_assumed ? "と仮定" : ""}` : `${num(lang, value.calls)} calls${value.calls_assumed ? " (assumed)" : ""}`;
+  const bar = (value: number | null, max: number, ticks: number[], color: string, label: string) => (
+    <div className="grid grid-cols-[2.5rem_minmax(0,1fr)] items-center gap-x-2">
+      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <div className="relative h-3">
+        <Gridlines ticks={ticks} max={max} />
+        {value === null ? (
+          <span className="absolute top-1/2 -translate-y-1/2 text-[11px] text-muted-foreground">{ja ? "想定なし" : "none"}</span>
+        ) : (
+          <>
+            <span className={`absolute inset-y-0 left-0 rounded-r-[3px] ${color}`} style={{ width: `max(2px, ${at(value, max)})` }} />
+            <EndLabel value={value} max={max}>
+              {num(lang, value)}
+            </EndLabel>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <Figure
+      caption={ja ? "1 回の呼び出しあたりのトークン：費用のページの想定と実測（Run A）" : "Tokens per call: the cost page's assumptions and run A's measurements"}
+      legend={[
+        { label: ja ? "費用のページの想定" : "Cost page assumption", swatch: square(FILL.stone) },
+        { label: ja ? "実測" : "Measured", swatch: square(FILL.coral) },
+      ]}
+      note={
+        ja
+          ? `実測は、ジョブの結果のトークン数を呼び出し回数で割った値。基準の採点は評価した行ごとに 4 回、反省は 1 ラウンドに 1 回と仮定した。エージェントは 1 回の実行でモデルを平均 ${num(lang, perRun.mean, 1)} 回（${span(lang, num(lang, perRun.min), num(lang, perRun.max))} 回）呼び、入力の ${percent(lang, measured.agent.cached_share ?? 0, 0)} はキャッシュに当たっていた。`
+          : `Measured values divide the job's token counts by the number of calls, assuming four criteria calls per evaluated row and one reflection call per round. An agent run called the model ${num(lang, perRun.mean, 1)} times on average (${span(lang, num(lang, perRun.min), num(lang, perRun.max))}), and ${percent(lang, measured.agent.cached_share ?? 0, 0)} of its input hit the prompt cache.`
+      }
+    >
+      <Rows wide>
+        {panels.map((panel) => (
+          <Fragment key={panel.key}>
+            <GroupHeading>{ja ? `${panel.title}（1 回あたり）` : `${panel.title} per call`}</GroupHeading>
+            {roles.map((role) => (
+              <Row key={`${panel.key}-${role.key}`} label={role.label} sub={panel.key === "input" ? calls(role.measured) : undefined}>
+                <div className="space-y-1">
+                  {bar(role.assumed ? role.assumed[panel.key] : null, panel.max, panel.ticks, FILL.stone, ja ? "想定" : "Assumed")}
+                  {bar(role.measured[panel.key], panel.max, panel.ticks, FILL.coral, ja ? "実測" : "Measured")}
+                </div>
+              </Row>
+            ))}
+            <AxisRow ticks={panel.ticks} max={panel.max} format={(tick) => num(lang, tick)} inset="2.5rem" />
+          </Fragment>
+        ))}
+      </Rows>
+    </Figure>
+  );
+}
+
 /* ── Registry ───────────────────────────────────────────── */
 
+const RunATimeline = ({ lang }: { lang: Lang }) => <RunTimeline lang={lang} run="run_a" />;
+const RunBTimeline = ({ lang }: { lang: Lang }) => <RunTimeline lang={lang} run="run_b" />;
+
 const CHARTS = {
-  "run-a-timeline": RunTimeline,
+  "cost-formula": CostFormula,
+  "baseline-errors": BaselineErrors,
+  "run-a-timeline": RunATimeline,
   "row-coverage": RowCoverage,
   "agent-runs": AgentRuns,
+  "run-b-timeline": RunBTimeline,
+  "round-sessions": RoundSessions,
+  "draft-accumulation": DraftAccumulation,
+  "row-scores": RowScores,
   "judge-agreement": JudgeAgreement,
+  "screening-verdicts": ScreeningVerdicts,
   "component-lengths": ComponentLengths,
+  "instruction-sections": InstructionSections,
+  "tool-descriptions": ToolDescriptions,
+  "tokens-per-call": TokensPerCall,
   "cost-breakdown": CostBreakdown,
   holdout: Holdout,
   canaries: Canaries,
