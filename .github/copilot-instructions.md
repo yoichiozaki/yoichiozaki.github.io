@@ -140,6 +140,7 @@ tags: ["Tag1", "Tag2"]
 - **Usage in MDX**: `<ArchifyDiagram slug="model-context-protocol" name="host-client-server" />` in both `ja/` and `en/` (same diagrams, same order)
 - **Sources**: `diagrams/{slug}/{name}.{ja,en}.json` — [Archify](https://github.com/tt-a1i/archify) JSON-IR; the archify skill is installed at user level (`~/.agents/skills/archify`); authoring and sizing rules in `diagrams/README.md`
 - **Build**: `node scripts/build-diagrams.mjs {slug}` runs `archify finalize` (validation + real-browser check) and writes `public/diagrams/{slug}/` (script-free `.embed.html` + interactive viewer `.html`), shared runtime in `public/diagrams/_archify/`, metadata in `src/data/archify-diagrams/{slug}.json` — all generated; commit them, never edit by hand
+- **Japanese labels**: the build refuses an Archify that draws labels with ー, ・ or full-width signs smaller than others; `node scripts/japanese-labels.mjs` patches the installation (rerun after every Archify update)
 - **Review**: `node scripts/preview-diagrams.mjs {slug}` screenshots the article figure (light/dark) into `.archify-build/preview/`
 - **Component**: `src/components/ArchifyDiagram.tsx` (server, reads metadata) + `ArchifyDiagramFrame.tsx` (client: theme sync, wide figures break out of the column, interactive viewer in a `<dialog>`); UI strings in `messages/*.json` (`archifyDiagram`)
 - `src/lib/archify-diagrams.test.ts` checks that every tag resolves to a built diagram and that both languages match

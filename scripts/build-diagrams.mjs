@@ -15,7 +15,8 @@
  * Every diagram goes through `archify finalize` (schema validation, delivery,
  * strict artifact check and the real-browser check) before it is published.
  * The archify skill is looked up in ~/.agents/skills/archify; set ARCHIFY_HOME
- * to use another installation.
+ * to use another installation. It must carry the Japanese label patch
+ * (`node scripts/japanese-labels.mjs`).
  */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,6 +25,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { preferJapaneseFonts } from "./japanese-fonts.mjs";
+import { japaneseLabelProblems } from "./japanese-labels.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_DIR = path.join(root, "diagrams");
@@ -488,6 +490,12 @@ async function main() {
   const { slug, name, jobs } = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(archifyBin)) {
     console.error(`archify not found at ${archifyHome}. Install it (see diagrams/README.md) or set ARCHIFY_HOME.`);
+    process.exit(2);
+  }
+  const labelProblems = await japaneseLabelProblems(archifyHome);
+  if (labelProblems.length) {
+    console.error(`archify at ${archifyHome} draws Japanese labels with ー, ・, 々, 〜 or full-width signs smaller than other labels (${labelProblems.join(", ")}).`);
+    console.error('Patch it with `node scripts/japanese-labels.mjs` (see "Japanese labels" in diagrams/README.md).');
     process.exit(2);
   }
   const sources = listSources(slug, name);

@@ -9,6 +9,7 @@ Full guide: `diagrams/README.md`. Read the archify skill (`~/.agents/skills/arch
 - One source per language: `diagrams/<slug>/<name>.ja.json` and `.en.json`, same IDs and structure. `ja` text is Japanese except code identifiers and product/protocol names.
 - Leave `meta.output`, `meta.locale`, `meta.translations`, `meta.visual_preset`, and `meta.quality_profile` out; `scripts/build-diagrams.mjs` sets them.
 - Build with `node scripts/build-diagrams.mjs <slug> [name]`, then look at `node scripts/preview-diagrams.mjs <slug> [name]` output before embedding. Passing the automated gates is not enough.
+- If the build stops because Archify draws Japanese labels with ー, ・ or full-width signs smaller than others, run `node scripts/japanese-labels.mjs` (needed again after every Archify update).
 - Keep the `viewBox` width at about 700px or less (the article column is 720px; wider figures break out up to 1040px and shrink beyond that).
 - Rename legend entries to what each color means in the figure (`meta.legend.entries.<type>.label`) or hide the legend; the defaults are generic, and workflow defaults are agent-centric.
 - Never edit the generated `public/diagrams/**` or `src/data/archify-diagrams/**` by hand.
