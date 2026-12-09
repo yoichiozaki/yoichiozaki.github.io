@@ -14,6 +14,7 @@ import { Mermaid } from "@/components/Mermaid";
 import { ArticleVideo } from "@/components/ArticleVideo";
 import { ArchifyDiagram } from "@/components/ArchifyDiagram";
 import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
+import { AgentOptimizerEvolution } from "@/components/AgentOptimizerEvolution";
 import { ProseTable } from "@/components/ProseTable";
 import { remarkMermaid } from "@/lib/remark-mermaid";
 import { SeattleVancouverMap } from "@/components/StorytellingMapLazy";
@@ -231,6 +232,7 @@ function getMdxComponents(locale: string) {
       <ArchifyDiagram slug={slug} name={name} locale={locale} />
     ),
     AgentOptimizerChart: ({ name }: { name: string }) => <AgentOptimizerChart name={name} locale={locale} />,
+    AgentOptimizerEvolution: () => <AgentOptimizerEvolution locale={locale} />,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,
     InteractiveDemo,
     GoRoutineVisualizer: () => <GoRoutineVisualizer locale={locale} />,
