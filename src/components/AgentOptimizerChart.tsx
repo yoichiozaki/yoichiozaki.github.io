@@ -368,7 +368,7 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
         ? `候補 ${candidateNumber(batch.candidate ?? "")}`
         : `Candidate ${candidateNumber(batch.candidate ?? "")}`;
   const batchTitle = (batch: Batch) => {
-    const rows = ja ? `${batch.rows} 行` : `${batch.rows} rows`;
+    const rows = ja ? `${batch.rows} 件` : `${batch.rows} rows`;
     if (batch.kind === "full") return `${fullLabel(batch)}${ja ? "の全件評価" : ": full evaluation"}, ${rows}, ${during(batch)}`;
     const who = batch.kind === "parent" ? (ja ? "親" : "parent") : ja ? "子" : "child";
     const verdict =
@@ -399,7 +399,7 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
         ? `Run A の ${num(lang, endMin, 1)} 分。ベースラインの全件評価のあと、候補 1 と候補 2 の生成中にはそれぞれ 4 ラウンド、候補 3 の生成中には 1 ラウンドの screening があり、受理されたラウンド 4・8・9 のあとにだけ全件評価が続く。`
         : `Run A's ${num(lang, endMin, 1)} minutes. After the baseline's full evaluation, four screening rounds ran while candidate 1 and candidate 2 were each "generating", and one while candidate 3 was. A full evaluation followed only the accepted rounds 4, 8, and 9.`
       : ja
-        ? `Run B の ${num(lang, endMin, 1)} 分。ベースラインの全件評価（${fullRows[0]} 行）のあと、候補 1 の生成中に ${childBatches.length} ラウンドの screening があり、受理されたラウンド ${acceptedRounds.join("・")} のあとに全件評価（${fullRows[1]} 行）が続く。`
+        ? `Run B の ${num(lang, endMin, 1)} 分。ベースラインの全件評価（${fullRows[0]} 件）のあと、候補 1 の生成中に ${childBatches.length} ラウンドの screening があり、受理されたラウンド ${acceptedRounds.join("・")} のあとに全件評価（${fullRows[1]} 件）が続く。`
         : `Run B's ${num(lang, endMin, 1)} minutes. After the baseline's full evaluation (${fullRows[0]} rows), ${childBatches.length} screening rounds ran while candidate 1 was "generating", and a full evaluation (${fullRows[1]} rows) followed the accepted round ${acceptedRounds.join(", ")}.`;
 
   return (
@@ -413,9 +413,9 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
         { label: ja ? "API：評価中" : "API: evaluating", swatch: square("bg-[#8eaed0]/30 dark:bg-[#7f9fc2]/30") },
         { label: ja ? "API：生成中" : "API: generating", swatch: square("bg-stone-400/20") },
         { label: ja ? "全件評価" : "Full evaluation", swatch: square(FILL.blue) },
-        { label: ja ? "親が解いた 3 行" : "Parent, 3 rows", swatch: square(FILL.sage) },
-        { label: ja ? "子が解いた 3 行（不採用）" : "Child, 3 rows (rejected)", swatch: square(FILL.stone) },
-        { label: ja ? "子が解いた 3 行（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
+        { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", swatch: square(FILL.sage) },
+        { label: ja ? "子が解いた 3 件（不採用）" : "Child, 3 rows (rejected)", swatch: square(FILL.stone) },
+        { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
       ]}
       note={
         ja
@@ -516,7 +516,7 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
                   fontSize={10}
                   className="fill-muted-foreground"
                 >
-                  {ja ? `${batch.rows} 行` : `${batch.rows} rows`}
+                  {ja ? `${batch.rows} 件` : `${batch.rows} rows`}
                 </text>
               </g>
             );
@@ -653,33 +653,33 @@ function RowCoverage({ lang }: { lang: Lang }) {
   const ja = lang === "ja";
   return (
     <Figure
-      caption={ja ? "全件評価で解かれた行" : "Rows solved in each full evaluation"}
+      caption={ja ? "全件評価で解かれた事例" : "Rows solved in each full evaluation"}
       legend={[
-        { label: ja ? "評価された行" : "Evaluated", swatch: square(FILL.blue) },
+        { label: ja ? "評価された事例" : "Evaluated", swatch: square(FILL.blue) },
         {
-          label: ja ? "評価されなかった行" : "Not evaluated",
+          label: ja ? "評価されなかった事例" : "Not evaluated",
           swatch: <span aria-hidden className="inline-block h-3 w-3 shrink-0 rounded-[3px] border border-dashed border-stone-400" />,
         },
         {
-          label: ja ? "候補を生んだ screening の行と同じ位置" : "Same position as a screening row that produced the candidate",
+          label: ja ? "候補を生んだ screening の事例と同じ位置" : "Same position as a screening row that produced the candidate",
           swatch: <span aria-hidden className="inline-block h-3 w-3 shrink-0 rounded-[3px] ring-2 ring-accent ring-offset-1 ring-offset-background" />,
         },
       ]}
       note={
         ja
-          ? "列の番号はデータセットの中の位置。候補の名前に添えた数字は、その候補を生んだ screening の 3 行の位置（訓練用）。Run A の検証用には 13 番目以降の行がない。"
+          ? "列の番号はデータセットの中の位置。候補の名前に添えた数字は、その候補を生んだ screening の 3 件の位置（訓練用）。Run A の検証用には 13 番目以降の事例がない。"
           : "Column numbers are positions in the dataset. The numbers next to each candidate are the positions of the three training rows in the screening that produced it. Run A's validation set has no row past the 12th."
       }
     >
       <div className="space-y-6">
         <CoveragePanel
           lang={lang}
-          title={ja ? "Run A：検証用の 12 行で全件評価" : "Run A: full evaluations on the 12 validation rows"}
+          title={ja ? "Run A：検証用の 12 件で全件評価" : "Run A: full evaluations on the 12 validation rows"}
           coverage={figures.run_a.coverage}
         />
         <CoveragePanel
           lang={lang}
-          title={ja ? "Run B：訓練用の 25 行で全件評価" : "Run B: full evaluations on the 25 training rows"}
+          title={ja ? "Run B：訓練用の 25 件で全件評価" : "Run B: full evaluations on the 25 training rows"}
           coverage={figures.run_b.coverage}
         />
       </div>
@@ -697,7 +697,7 @@ function AgentRuns({ lang }: { lang: Lang }) {
   const runs = (value: number) => (ja ? `${num(lang, value)} 回` : num(lang, value));
   const names = {
     baseline: ja ? "ベースラインの全件評価" : "Baseline full evaluation",
-    screening: ja ? "screening（親と子が 3 行ずつ）" : "Screening (3 rows each for parent and child)",
+    screening: ja ? "screening（親と子が 3 件ずつ）" : "Screening (3 rows each for parent and child)",
     candidates: ja ? "候補の全件評価" : "Candidates' full evaluations",
   };
   const segment = (key: keyof typeof names, value: number, color: string): Segment => ({
@@ -722,7 +722,7 @@ function AgentRuns({ lang }: { lang: Lang }) {
       ]}
     >
       <Rows>
-        <Row label={ja ? "費用のページの式" : "Cost page formula"} sub={ja ? "(1 + 候補数) × 行数" : "(1 + candidates) × rows"}>
+        <Row label={ja ? "費用のページの式" : "Cost page formula"} sub={ja ? "(1 + 候補数) × 件数" : "(1 + candidates) × rows"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -796,7 +796,7 @@ function JudgeAgreement({ lang }: { lang: Lang }) {
       caption={ja ? "採点役の判定と手元の採点の一致率" : "How often the judge agreed with my scoring"}
       legend={[
         { label: "task_adherence", swatch: square(FILL.stone) },
-        { label: ja ? "行ごとの基準" : "Row criteria", swatch: square(FILL.sage) },
+        { label: ja ? "事例ごとの基準" : "Row criteria", swatch: square(FILL.sage) },
       ]}
     >
       <Rows wide>
@@ -817,7 +817,7 @@ function JudgeAgreement({ lang }: { lang: Lang }) {
         ))}
         <GroupHeading>
           {ja
-            ? `行ごとの基準と、対応する項目の正誤（Run A の全件評価 ${criteria[0].rows} 行）`
+            ? `事例ごとの基準と、対応する項目の正誤（Run A の全件評価 ${criteria[0].rows} 件）`
             : `Row criteria vs. the field each one checks (${criteria[0].rows} rows of run A's full evaluations)`}
         </GroupHeading>
         {criteria.map((criterion) => (
@@ -908,7 +908,7 @@ function CostBreakdown({ lang }: { lang: Lang }) {
   const names = {
     agent: ja ? "エージェント" : "Agent",
     adherence: ja ? "採点（task_adherence）" : "Judge (task_adherence)",
-    criteria: ja ? "採点（行ごとの基準）" : "Judge (row criteria)",
+    criteria: ja ? "採点（事例ごとの基準）" : "Judge (row criteria)",
     reflector: ja ? "反省" : "Reflector",
   };
   const segment = (key: keyof typeof names, value: number, color: string): Segment => ({
@@ -936,7 +936,7 @@ function CostBreakdown({ lang }: { lang: Lang }) {
       ]}
       note={
         ja
-          ? `1 ドル = ${num(lang, costs.jpy_per_usd, 1)} 円。見積もりに含まれる採点は、指定した評価器（task_adherence）の呼び出しだけである。行ごとの基準の採点は、どの見積もりにも入っていない。費用のページの試算では、反省を候補 1 つあたり 6 回とした。`
+          ? `1 ドル = ${num(lang, costs.jpy_per_usd, 1)} 円。見積もりに含まれる採点は、指定した評価器（task_adherence）の呼び出しだけである。事例ごとの基準の採点は、どの見積もりにも入っていない。費用のページの試算では、反省を候補 1 つあたり 6 回とした。`
           : `1 dollar = JPY ${num(lang, costs.jpy_per_usd, 1)}. The estimates count judge calls for the specified evaluator (task_adherence) only; no estimate includes the row-criteria scoring. The cost page estimate assumes six reflection calls per candidate.`
       }
     >
@@ -1026,15 +1026,15 @@ function Holdout({ lang }: { lang: Lang }) {
   const groups = [
     {
       key: "validation",
-      title: ja ? "Run A・検証用（12 行 × 3 回）" : "Run A, validation (12 rows × 3)",
-      sub: ja ? "Agent Optimizer が勝者を選ぶのに使った行" : "the rows the optimizer used to pick the winner",
+      title: ja ? "Run A・検証用（12 件 × 3 回）" : "Run A, validation (12 rows × 3)",
+      sub: ja ? "Agent Optimizer が勝者を選ぶのに使った事例" : "the rows the optimizer used to pick the winner",
       short: ja ? "Run A・検証用" : "Run A, validation",
       data: validation,
       candidate: ja ? "候補 3" : "Candidate 3",
     },
     {
       key: "holdout-a",
-      title: ja ? "Run A・ホールドアウト（25 行 × 3 回）" : "Run A, holdout (25 rows × 3)",
+      title: ja ? "Run A・ホールドアウト（25 件 × 3 回）" : "Run A, holdout (25 rows × 3)",
       sub: null,
       short: ja ? "Run A・ホールドアウト" : "Run A, holdout",
       data: holdoutA,
@@ -1042,7 +1042,7 @@ function Holdout({ lang }: { lang: Lang }) {
     },
     {
       key: "holdout-b",
-      title: ja ? "Run B・ホールドアウト（25 行 × 3 回）" : "Run B, holdout (25 rows × 3)",
+      title: ja ? "Run B・ホールドアウト（25 件 × 3 回）" : "Run B, holdout (25 rows × 3)",
       sub: null,
       short: ja ? "Run B・ホールドアウト" : "Run B, holdout",
       data: holdoutB,
@@ -1069,7 +1069,7 @@ function Holdout({ lang }: { lang: Lang }) {
       ]}
       note={
         ja
-          ? "正解は、判定・違反明細・精算可能額・承認者の 4 項目がすべて合っていること。差の区間は、行ごとに 3 回の平均を取り、行を単位にブートストラップした 95% 区間。"
+          ? "正解は、判定・違反明細・精算可能額・承認者の 4 項目がすべて合っていること。差の区間は、事例ごとに 3 回の平均を取り、事例を単位にブートストラップした 95% 区間。"
           : "A run is correct when all four fields (decision, violating lines, reimbursable amount, approver) match. The interval of the difference averages each row's three runs and bootstraps over rows."
       }
     >
@@ -1240,7 +1240,7 @@ function CostFormula({ lang }: { lang: Lang }) {
       key: "agent",
       label: ja ? "エージェントの実行" : "Agent runs",
       formula: ja
-        ? `(1 + 候補 ${example.candidates} つ) × ${example.rows} 行`
+        ? `(1 + 候補 ${example.candidates} つ) × ${example.rows} 件`
         : `(1 + ${example.candidates} candidates) × ${example.rows} rows`,
       stage: agent,
     },
@@ -1264,7 +1264,7 @@ function CostFormula({ lang }: { lang: Lang }) {
     <Figure
       caption={
         ja
-          ? `費用のページの見積もり式（候補 ${example.candidates} つ、データ ${example.rows} 行、評価器 ${example.evaluators} つの例）`
+          ? `費用のページの見積もり式（候補 ${example.candidates} つ、データ ${example.rows} 件、評価器 ${example.evaluators} つの例）`
           : `The cost page's formula, for its example of ${example.candidates} candidates, ${example.rows} rows, and ${example.evaluators} evaluators`
       }
       legend={[
@@ -1366,7 +1366,7 @@ function BaselineErrors({ lang }: { lang: Lang }) {
     <Figure
       caption={
         ja
-          ? "データの行数、ベースラインの正解率、精算可能額の誤りの内訳"
+          ? "データの件数、ベースラインの正解率、精算可能額の誤りの内訳"
           : "The data, the baseline's exact-match rate, and why its amounts were wrong"
       }
       legend={[
@@ -1380,7 +1380,7 @@ function BaselineErrors({ lang }: { lang: Lang }) {
       }
     >
       <Rows wide>
-        <GroupHeading>{ja ? `データの行数（合計 ${total} 行）` : `Rows in each dataset (${total} in all)`}</GroupHeading>
+        <GroupHeading>{ja ? `データの件数（合計 ${total} 件）` : `Rows in each dataset (${total} in all)`}</GroupHeading>
         {splits.map((split) => (
           <Row
             key={split.key}
@@ -1390,7 +1390,7 @@ function BaselineErrors({ lang }: { lang: Lang }) {
             <StackedBar
               max={30}
               ticks={[0, 10, 20, 30]}
-              total={ja ? `${split.value} 行` : `${split.value} rows`}
+              total={ja ? `${split.value} 件` : `${split.value} rows`}
               segments={[{ key: split.key, value: split.value, color: split.color, text: "", tip: `${split.label}: ${split.value}` }]}
             />
           </Row>
@@ -1494,8 +1494,8 @@ function RoundSessions({ lang }: { lang: Lang }) {
       }
       legend={[
         { label: ja ? "起動から最初の依頼まで" : "Start-up to first request", swatch: square(FILL.stone) },
-        { label: ja ? "親が解いた 3 行" : "Parent, 3 rows", swatch: square(FILL.sage) },
-        { label: ja ? "子が解いた 3 行（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
+        { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", swatch: square(FILL.sage) },
+        { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
         { label: ja ? "全件評価" : "Full evaluation", swatch: square(FILL.blue) },
         {
           label: ja ? "ドラフト版の作成から起動まで" : "Draft created to process start",
@@ -1729,7 +1729,7 @@ function RowScores({ lang }: { lang: Lang }) {
 
   return (
     <Figure
-      caption={ja ? "ベースラインの行ごとの点数（検証用 12 行）" : "The baseline's scores, row by row (12 validation rows)"}
+      caption={ja ? "ベースラインの事例ごとの点数（検証用 12 件）" : "The baseline's scores, row by row (12 validation rows)"}
       legend={[
         { label: "1", swatch: square(FILL.sage) },
         { label: ja ? "0 と 1 の間" : "Between 0 and 1", swatch: square(FILL.sand) },
@@ -1737,7 +1737,7 @@ function RowScores({ lang }: { lang: Lang }) {
       ]}
       note={
         ja
-          ? `task_adherence は 0 か 1、行ごとの基準は 0.25、0.8、0.95 のような段階の点数だった。行の点数は 5 つの平均で、12 行の平均 ${average} がベースラインの Agent Optimizer の点数になる。`
+          ? `task_adherence は 0 か 1、事例ごとの基準は 0.25、0.8、0.95 のような段階の点数だった。事例の点数は 5 つの平均で、12 件の平均 ${average} がベースラインの Agent Optimizer の点数になる。`
           : `task_adherence is 0 or 1; the row criteria got graded scores such as 0.25, 0.8, and 0.95. A row's score is the mean of the five, and the mean over the 12 rows, ${average}, is the baseline's Agent Optimizer score.`
       }
     >
@@ -1750,7 +1750,7 @@ function RowScores({ lang }: { lang: Lang }) {
                 {column.label}
               </span>
             ))}
-            <span className="text-center">{ja ? "行の点数" : "Row score"}</span>
+            <span className="text-center">{ja ? "事例の点数" : "Row score"}</span>
           </div>
           {rows.map((row) => (
             <div key={row.row} className={grid}>
@@ -1798,7 +1798,7 @@ function ScreeningVerdicts({ lang }: { lang: Lang }) {
     <Figure
       caption={
         ja
-          ? "screening の親と子：task_adherence の合格数と手元の正解数（Run A の 9 ラウンド、各 3 行）"
+          ? "screening の親と子：task_adherence の合格数と手元の正解数（Run A の 9 ラウンド、各 3 件）"
           : "Screening parents and children: task_adherence passes and exact matches (run A's nine rounds, three rows each)"
       }
       legend={[
@@ -2007,7 +2007,7 @@ function TokensPerCall({ lang }: { lang: Lang }) {
   const roles = [
     { key: "agent", label: ja ? "エージェントの実行" : "Agent run", assumed: assumed.agent, measured: measured.agent },
     { key: "adherence", label: ja ? "採点（task_adherence）" : "Judge (task_adherence)", assumed: assumed.evaluation, measured: measured.task_adherence },
-    { key: "criteria", label: ja ? "採点（行ごとの基準）" : "Judge (row criteria)", assumed: null, measured: measured.criteria },
+    { key: "criteria", label: ja ? "採点（事例ごとの基準）" : "Judge (row criteria)", assumed: null, measured: measured.criteria },
     { key: "reflection", label: ja ? "反省" : "Reflection", assumed: assumed.optimization, measured: measured.optimization },
   ];
   const panels = [
@@ -2044,7 +2044,7 @@ function TokensPerCall({ lang }: { lang: Lang }) {
       ]}
       note={
         ja
-          ? `実測は、ジョブの結果のトークン数を呼び出し回数で割った値。基準の採点は評価した行ごとに 4 回、反省は 1 ラウンドに 1 回と仮定した。エージェントは 1 回の実行でモデルを平均 ${num(lang, perRun.mean, 1)} 回（${span(lang, num(lang, perRun.min), num(lang, perRun.max))} 回）呼び、入力の ${percent(lang, measured.agent.cached_share ?? 0, 0)} はキャッシュに当たっていた。`
+          ? `実測は、ジョブの結果のトークン数を呼び出し回数で割った値。基準の採点は評価した事例ごとに 4 回、反省は 1 ラウンドに 1 回と仮定した。エージェントは 1 回の実行でモデルを平均 ${num(lang, perRun.mean, 1)} 回（${span(lang, num(lang, perRun.min), num(lang, perRun.max))} 回）呼び、入力の ${percent(lang, measured.agent.cached_share ?? 0, 0)} はキャッシュに当たっていた。`
           : `Measured values divide the job's token counts by the number of calls, assuming four criteria calls per evaluated row and one reflection call per round. An agent run called the model ${num(lang, perRun.mean, 1)} times on average (${span(lang, num(lang, perRun.min), num(lang, perRun.max))}), and ${percent(lang, measured.agent.cached_share ?? 0, 0)} of its input hit the prompt cache.`
       }
     >
