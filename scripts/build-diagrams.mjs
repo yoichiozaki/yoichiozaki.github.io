@@ -5,6 +5,7 @@
  *   node scripts/build-diagrams.mjs                 # every source under diagrams/
  *   node scripts/build-diagrams.mjs <slug> [name]   # one post, or one diagram of a post
  *   options: --jobs <n> (parallel finalize runs, default 3)
+ *            --force    (also rebuild diagrams whose inputs have not changed)
  *
  * Sources   diagrams/<slug>/<name>.<ja|en>.json      Archify JSON-IR (see diagrams/README.md)
  * Outputs   public/diagrams/<slug>/<name>.<locale>.html        full interactive viewer
@@ -14,6 +15,8 @@
  *
  * Every diagram goes through `archify finalize` (schema validation, delivery,
  * strict artifact check and the real-browser check) before it is published.
+ * The metadata records a key of each diagram's inputs; a diagram whose inputs and
+ * published files are unchanged is skipped.
  * The archify skill is looked up in ~/.agents/skills/archify; set ARCHIFY_HOME
  * to use another installation. It must carry the Japanese label patch
  * (`node scripts/japanese-labels.mjs`).
@@ -25,7 +28,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { preferJapaneseFonts } from "./japanese-fonts.mjs";
-import { japaneseLabelProblems } from "./japanese-labels.mjs";
+import { JAPANESE_RANGES, japaneseLabelProblems } from "./japanese-labels.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE_DIR = path.join(root, "diagrams");
@@ -50,17 +53,22 @@ const EMBED_PADDING = 16;
 const archifyHome = process.env.ARCHIFY_HOME ?? path.join(os.homedir(), ".agents", "skills", "archify");
 const archifyBin = path.join(archifyHome, "bin", "archify.mjs");
 const NOTICE_FILES = ["LICENSE", "LICENSE-MIT", "NOTICE", "THIRD_PARTY_NOTICES.md", "assets/JetBrainsMono-OFL.txt"];
+// Bump when a change to this script alters the published files (publish() or the finalize
+// arguments, for example), so that the next build redoes the diagrams built before it.
+const OUTPUT_FORMAT = 1;
 
 function parseArgs(argv) {
   const positional = [];
   let jobs = 3;
+  let force = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--jobs") jobs = Number(argv[++i]);
     else if (argv[i].startsWith("--jobs=")) jobs = Number(argv[i].slice(7));
+    else if (argv[i] === "--force") force = true;
     else positional.push(argv[i]);
   }
   if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive integer");
-  return { slug: positional[0], name: positional[1], jobs };
+  return { slug: positional[0], name: positional[1], jobs, force };
 }
 
 function listSources(filterSlug, filterName) {
@@ -106,6 +114,29 @@ function prepareCandidate(source, jaCatalog) {
   meta.quality_profile ??= SITE_DEFAULTS.quality_profile;
   meta.output = `${source.name}.${source.locale}.html`;
   return doc;
+}
+
+/** What decides the published files besides the candidate: Archify and this site's fixes to its output. */
+function buildStamp() {
+  return JSON.stringify({
+    format: OUTPUT_FORMAT,
+    archify: readJson(path.join(archifyHome, "package.json")).version,
+    labels: JAPANESE_RANGES,
+    fonts: fs.readFileSync(new URL("./japanese-fonts.mjs", import.meta.url), "utf8"),
+  });
+}
+
+function inputKey(candidate, stamp) {
+  return createHash("sha256").update(stamp).update(JSON.stringify(candidate)).digest("hex").slice(0, 16);
+}
+
+function publishedHash(source) {
+  const dir = path.join(PUBLIC_DIR, source.slug);
+  const files = [`${source.name}.${source.locale}.embed.html`, `${source.name}.${source.locale}.html`];
+  if (!files.every((file) => fs.existsSync(path.join(dir, file)))) return null;
+  const hash = createHash("sha256");
+  for (const file of files) hash.update(fs.readFileSync(path.join(dir, file)));
+  return hash.digest("hex").slice(0, 10);
 }
 
 function run(args, cwd) {
@@ -299,8 +330,8 @@ function publish(source, verifiedHtml) {
   };
 }
 
-// Under load Chrome can outlive Archify's browser check; a rerun usually passes.
-const TRANSIENT_CODES = new Set(["viewer/temp-cleanup-incomplete"]);
+// Under load Chrome can outlive Archify's browser check or miss a DevTools deadline
+// (its network service sometimes crashes); a rerun usually passes.
 const MAX_ATTEMPTS = 3;
 const retainedProfiles = new Set();
 
@@ -323,9 +354,15 @@ function removeRetainedProfiles() {
   }
 }
 
+function isTransient(diagnostic) {
+  if (diagnostic.code === "viewer/temp-cleanup-incomplete") return true;
+  return diagnostic.code === "viewer/browser-check-runtime"
+    && /ERR_CHROME_CDP_TIMEOUT/.test(JSON.stringify(diagnostic.evidence ?? {}));
+}
+
 function isTransientFailure(receipt) {
   const errors = (receipt?.diagnostics ?? []).filter((d) => (d.severity ?? "error") === "error");
-  return errors.length > 0 && errors.every((d) => TRANSIENT_CODES.has(d.code));
+  return errors.length > 0 && errors.every(isTransient);
 }
 
 function fitNote(width) {
@@ -336,13 +373,17 @@ function fitNote(width) {
   return `breaks out of the column at ${Math.round(scale * 100)}% on wide screens (author it narrower if labels get small)`;
 }
 
-async function buildOne(source, jaCatalog) {
+async function buildOne(source, { jaCatalog, stamp, previous, force }) {
   const id = `${source.slug}/${source.name}.${source.locale}`;
   let candidate;
   try {
     candidate = prepareCandidate(source, jaCatalog);
   } catch (error) {
     return { source, ok: false, lines: [`${rel(source.file)}: ${error.message}`] };
+  }
+  const input = inputKey(candidate, stamp);
+  if (!force && previous?.input === input && previous.hash === publishedHash(source)) {
+    return { source, ok: true, skipped: true, lines: [], entry: previous };
   }
   const workDir = path.join(BUILD_DIR, source.slug, `${source.name}.${source.locale}`);
   const quality = candidate.meta.quality_profile;
@@ -394,6 +435,7 @@ async function buildOne(source, jaCatalog) {
       width: published.width,
       height: published.height,
       hash: published.hash,
+      input,
     },
   };
 }
@@ -487,7 +529,7 @@ function copyNotices() {
 }
 
 async function main() {
-  const { slug, name, jobs } = parseArgs(process.argv.slice(2));
+  const { slug, name, jobs, force } = parseArgs(process.argv.slice(2));
   if (!fs.existsSync(archifyBin)) {
     console.error(`archify not found at ${archifyHome}. Install it (see diagrams/README.md) or set ARCHIFY_HOME.`);
     process.exit(2);
@@ -505,10 +547,18 @@ async function main() {
     process.exit(slug ? 1 : 0);
   }
   const jaCatalog = readJson(path.join(SOURCE_DIR, "locales", "ja.json"));
+  const stamp = buildStamp();
+  const previousMeta = new Map();
+  for (const s of new Set(sources.map((source) => source.slug))) {
+    const metaFile = path.join(META_DIR, `${s}.json`);
+    previousMeta.set(s, fs.existsSync(metaFile) ? readJson(metaFile) : {});
+  }
   fs.mkdirSync(SHARED_DIR, { recursive: true });
   copyNotices();
 
-  const results = await pool(sources, jobs, (source) => buildOne(source, jaCatalog));
+  const results = await pool(sources, jobs, (source) =>
+    buildOne(source, { jaCatalog, stamp, force, previous: previousMeta.get(source.slug)[source.name]?.[source.locale] }),
+  );
   removeRetainedProfiles();
 
   for (const s of new Set(results.map((r) => r.source.slug))) {
@@ -523,11 +573,15 @@ async function main() {
   }
   if (!slug) pruneAll();
 
-  const failed = results.filter((r) => !r.ok);
+  const failed = results.filter((r) => !r.ok).length;
+  const unchanged = results.filter((r) => r.skipped).length;
   const notice = results.find((r) => r.update?.noticeRequired)?.update;
   if (notice) console.log(`\nArchify update: ${notice.noticeText ?? `${notice.availableVersion} is available`}`);
-  console.log(`\n${results.length - failed.length}/${results.length} diagrams built${failed.length ? `, ${failed.length} failed` : ""}.`);
-  if (failed.length) process.exit(1);
+  const tally = [`${results.length - failed - unchanged} built`];
+  if (unchanged) tally.push(`${unchanged} unchanged (--force rebuilds them)`);
+  if (failed) tally.push(`${failed} failed`);
+  console.log(`\n${results.length} diagrams: ${tally.join(", ")}.`);
+  if (failed) process.exit(1);
 }
 
 main().catch((error) => {
