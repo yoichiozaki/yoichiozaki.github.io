@@ -406,7 +406,7 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
     <Figure
       caption={
         ja
-          ? `${name} の ${num(lang, Math.floor(endMin))} 分：API の状態とエージェントへの依頼`
+          ? `${name} の ${num(lang, Math.floor(endMin))} 分：API の状態とエージェントへのリクエスト`
           : `${name}'s ${num(lang, Math.floor(endMin))} minutes: API states and the agent's requests`
       }
       legend={[
@@ -419,7 +419,7 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
       ]}
       note={
         ja
-          ? `横軸はジョブを作った時刻（${clock(created)} UTC）からの経過時間。帯は API をポーリングして見えたジョブと候補の状態、棒はエージェントが記録したバッチの最初の依頼から最後の応答まで。`
+          ? `横軸はジョブを作った時刻（${clock(created)} UTC）からの経過時間。帯は API をポーリングして見えたジョブと候補の状態、棒はエージェントが記録したバッチの最初のリクエストから最後の応答まで。`
           : `Minutes since the job was created (${clock(created)} UTC). Bands are the job and candidate states seen by polling the API; bars run from the first request to the last response of each batch the agent logged.`
       }
     >
@@ -752,7 +752,7 @@ function AgentRuns({ lang }: { lang: Lang }) {
             />
           </div>
         </Row>
-        <Row label={ja ? "実測" : "Measured"} sub={ja ? "エージェントが受けた依頼" : "Requests the agent received"}>
+        <Row label={ja ? "実測" : "Measured"} sub={ja ? "エージェントが受けたリクエスト" : "Requests the agent received"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -1154,7 +1154,7 @@ function Canaries({ lang }: { lang: Lang }) {
   const ja = lang === "ja";
   const rounds = figures.run_a.canaries;
   const sources = [
-    { key: "query", label: ja ? "依頼の本文" : "Query", sub: ja ? "受付番号 R-26xxxx" : "receipt number R-26xxxx" },
+    { key: "query", label: ja ? "依頼文" : "Query", sub: ja ? "受付番号 R-26xxxx" : "receipt number R-26xxxx" },
     { key: "tool_output", label: ja ? "ツールの返り値" : "Tool output", sub: ja ? "規程の番号 E-13、注記 KX-0412" : "rule E-13, note KX-0412" },
     { key: "ground_truth", label: ja ? "正解" : "Answer key", sub: ja ? "経費規程 第12条 など" : "article numbers (第12条)" },
     { key: "criteria", label: ja ? "採点の基準" : "Criteria", sub: ja ? "照合項目 CK-01 など" : "check items CK-01…" },
@@ -1493,7 +1493,7 @@ function RoundSessions({ lang }: { lang: Lang }) {
           : `Round ${round} up close: the parent, the child, and the full evaluation each ran in its own process`
       }
       legend={[
-        { label: ja ? "起動から最初の依頼まで" : "Start-up to first request", swatch: square(FILL.stone) },
+        { label: ja ? "起動から最初のリクエストまで" : "Start-up to first request", swatch: square(FILL.stone) },
         { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", swatch: square(FILL.sage) },
         { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
         { label: ja ? "全件評価" : "Full evaluation", swatch: square(FILL.blue) },
@@ -1504,7 +1504,7 @@ function RoundSessions({ lang }: { lang: Lang }) {
       ]}
       note={
         ja
-          ? `横軸は親のプロセスが起動してからの秒数。Run A の ${stats.processes} 個のプロセス全体では、新しいドラフト版ができてから起動までが ${range(stats.new_version_to_process_s)} 秒（${stats.new_versions} 回）、起動から最初の依頼までが ${range(stats.process_to_first_request_s, 1)} 秒、3 件のバッチは平均 ${num(lang, stats.batch_s["3"].mean)} 秒だった。依頼のない間に Agent Optimizer の側で何が起きているかは、エージェントからは見えない。`
+          ? `横軸は親のプロセスが起動してからの秒数。Run A の ${stats.processes} 個のプロセス全体では、新しいドラフト版ができてから起動までが ${range(stats.new_version_to_process_s)} 秒（${stats.new_versions} 回）、起動から最初のリクエストまでが ${range(stats.process_to_first_request_s, 1)} 秒、3 件のバッチは平均 ${num(lang, stats.batch_s["3"].mean)} 秒だった。リクエストのない間に Agent Optimizer の側で何が起きているかは、エージェントからは見えない。`
           : `Seconds since the parent's process started. Across run A's ${stats.processes} processes, a new draft version took ${range(stats.new_version_to_process_s)} s to get a process (${stats.new_versions} times), a process took ${range(stats.process_to_first_request_s, 1)} s to get its first request, and a three-request batch took ${num(lang, stats.batch_s["3"].mean)} s on average. What Agent Optimizer does while no requests arrive is not visible from the agent.`
       }
     >
@@ -1514,7 +1514,7 @@ function RoundSessions({ lang }: { lang: Lang }) {
             <g key={`gap-${gap.from}`}>
               <rect x={x(gap.from)} y={top - 22} width={x(gap.to) - x(gap.from)} height={axisY - top + 22} className="fill-stone-400 opacity-15" />
               <text x={(x(gap.from) + x(gap.to)) / 2} y={top - 26} textAnchor="middle" fontSize={10.5} className="fill-muted-foreground">
-                {ja ? `依頼なし ${seconds(Math.round(gap.to - gap.from))}` : `No requests, ${seconds(Math.round(gap.to - gap.from))}`}
+                {ja ? `リクエストなし ${seconds(Math.round(gap.to - gap.from))}` : `No requests, ${seconds(Math.round(gap.to - gap.from))}`}
               </text>
             </g>
           ))}
@@ -1563,7 +1563,7 @@ function RoundSessions({ lang }: { lang: Lang }) {
                 >
                   <title>
                     {ja
-                      ? `起動から最初の依頼まで ${seconds(session.first_request - session.process_start)}`
+                      ? `起動から最初のリクエストまで ${seconds(session.first_request - session.process_start)}`
                       : `Start-up to first request: ${seconds(session.first_request - session.process_start)}`}
                   </title>
                 </rect>
@@ -1979,7 +1979,7 @@ function ToolDescriptions({ lang }: { lang: Lang }) {
             ? "スキーマが変わったラウンドがある。"
             : "Some round changed a schema."
           : ja
-            ? "型、必須の指定、enum は、どのラウンドでも変わっていない。ベースラインはエージェントに届いた設定の値で、get_common_rules の説明には Agent Optimizer の側で足された「(no parameters)」の 16 文字が含まれる。"
+            ? "型、必須の指定、enum は、どのラウンドでも変わっていない。ベースラインはエージェントが受け取った設定の値で、get_common_rules の説明には Agent Optimizer の側で足された「(no parameters)」の 16 文字が含まれる。"
             : "No round changed a type, a required flag, or an enum. The baseline is the configuration the agent received; get_common_rules includes the 16 characters of \"(no parameters)\" that Agent Optimizer added."
       }
     >
