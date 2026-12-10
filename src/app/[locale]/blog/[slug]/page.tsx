@@ -1,5 +1,5 @@
 import { MDXRemote } from "next-mdx-remote/rsc";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypePrettyCode from "rehype-pretty-code";
@@ -15,6 +15,8 @@ import { ArticleVideo } from "@/components/ArticleVideo";
 import { ArchifyDiagram } from "@/components/ArchifyDiagram";
 import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
 import { AgentOptimizerEvolution } from "@/components/AgentOptimizerEvolution";
+import { AgentOptimizerBaselineFiles } from "@/components/AgentOptimizerBaselineFiles";
+import { GepaStep, GepaWalkthrough } from "@/components/GepaWalkthrough";
 import { ProseTable } from "@/components/ProseTable";
 import { remarkMermaid } from "@/lib/remark-mermaid";
 import { SeattleVancouverMap } from "@/components/StorytellingMapLazy";
@@ -233,6 +235,9 @@ function getMdxComponents(locale: string) {
     ),
     AgentOptimizerChart: ({ name }: { name: string }) => <AgentOptimizerChart name={name} locale={locale} />,
     AgentOptimizerEvolution: () => <AgentOptimizerEvolution locale={locale} />,
+    AgentOptimizerBaselineFiles: () => <AgentOptimizerBaselineFiles locale={locale} />,
+    GepaWalkthrough: ({ children }: { children: ReactNode }) => <GepaWalkthrough locale={locale}>{children}</GepaWalkthrough>,
+    GepaStep,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,
     InteractiveDemo,
     GoRoutineVisualizer: () => <GoRoutineVisualizer locale={locale} />,

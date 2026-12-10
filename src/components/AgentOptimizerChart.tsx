@@ -327,15 +327,16 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
   const ja = lang === "ja";
   const name = run === "run_a" ? "Run A" : "Run B";
   const W = 680;
-  const H = 164;
+  const H = 176;
   const X0 = 132;
   const X1 = 668;
   const T = Math.ceil(endMin);
   const x = (minute: number) => X0 + (minute / T) * (X1 - X0);
-  const lane = { full: 26, parent: 76, child: 102 };
+  // The gap above the parent lane leaves the "one round" bracket a line of its own, below the full-evaluation labels.
+  const lane = { full: 26, parent: 88, child: 114 };
   const BAR = 14;
   const bandTop = 18;
-  const bandBottom = 138;
+  const bandBottom = 150;
   const minutes = (s: Span) => num(lang, s.end_min - s.start_min, 1);
   const during = (s: Span) => `${clock(s.start)}–${clock(s.end)} UTC`;
 
@@ -389,6 +390,8 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
   const full = batches.filter((b) => b.kind === "full");
   const parents = batches.filter((b) => b.kind === "parent");
   const childBatches = batches.filter((b) => b.kind === "child");
+  const firstParent = parents.find((b) => b.round === 1);
+  const firstChild = childBatches.find((b) => b.round === 1);
   const mid = (b: Span) => x((b.start_min + b.end_min) / 2);
   const lastLabelled = Math.floor(T / 10) * 10;
   const acceptedRounds = childBatches.filter((b) => b.accepted).map((b) => b.round);
@@ -419,8 +422,8 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
       ]}
       note={
         ja
-          ? `横軸はジョブを作った時刻（${clock(created)} UTC）からの経過時間。帯は API をポーリングして見えたジョブと候補の状態、棒はエージェントが記録したバッチの最初のリクエストから最後の応答まで。`
-          : `Minutes since the job was created (${clock(created)} UTC). Bands are the job and candidate states seen by polling the API; bars run from the first request to the last response of each batch the agent logged.`
+          ? `横軸は、ジョブを作った時刻（${clock(created)} UTC）からの経過時間。帯の境目は、API を定期的に問い合わせて状態の変化が見えた時刻。棒は、エージェントの記録で、バッチの最初のリクエストを受けてから最後の応答を返すまで。`
+          : `Minutes since the job was created (${clock(created)} UTC). Band edges are when polling the API first showed a state change. Bars run from the first request to the last response of each batch, as the agent logged them.`
       }
     >
       <div className="overflow-x-auto">
@@ -556,6 +559,26 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
             </text>
           ))}
 
+          {firstParent && firstChild && (
+            <g aria-hidden>
+              <path
+                d={`M ${x(firstParent.start_min)} ${lane.parent - 3} v -4 H ${x(firstChild.end_min)} v 4`}
+                fill="none"
+                className="stroke-foreground"
+                strokeWidth={1}
+              />
+              <text
+                x={(x(firstParent.start_min) + x(firstChild.end_min)) / 2}
+                y={lane.parent - 10}
+                textAnchor="middle"
+                fontSize={10}
+                className="fill-foreground"
+              >
+                {ja ? "1 ラウンド" : "one round"}
+              </text>
+            </g>
+          )}
+
           <line x1={X0} x2={X1} y1={bandBottom + 4} y2={bandBottom + 4} className="stroke-muted-foreground" strokeWidth={1} />
           {Array.from({ length: Math.floor(T / 5) + 1 }, (_, i) => i * 5).map((minute) => (
             <g key={`tick-${minute}`}>
@@ -580,61 +603,148 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
   );
 }
 
-/* ── 4.2 Rows each full evaluation covered ──────────────── */
+/* ── 3.2 Rows each full evaluation covered ──────────────── */
 
-const COVERAGE_COLUMNS: Record<number, string> = {
-  12: "grid-cols-[repeat(12,minmax(0,1fr))]",
+const POSITION_GRID: Record<number, string> = {
   25: "grid-cols-[repeat(25,minmax(0,1fr))]",
 };
+const COVERAGE_CELL = "flex h-5 items-center justify-center rounded-[3px] text-[11px] font-bold sm:h-6";
+const SKIPPED_CELL = `${COVERAGE_CELL} border border-dashed border-stone-400 text-accent dark:border-stone-500`;
 
-function CoveragePanel({ lang, title, coverage }: { lang: Lang; title: string; coverage: Coverage }) {
+const coverageLabel = (lang: Lang, name: string) =>
+  name === "baseline" ? (lang === "ja" ? "ベースライン" : "Baseline") : lang === "ja" ? `候補 ${candidateNumber(name)}` : `Candidate ${candidateNumber(name)}`;
+
+function PositionHeader({ size }: { size: number }) {
+  const grid = POSITION_GRID[size];
+  if (!grid) throw new Error(`No grid layout for ${size} positions`);
+  return (
+    <div className={`grid ${grid} gap-0.5 text-center text-[9px] tabular-nums text-muted-foreground sm:gap-1 sm:text-[10px]`}>
+      {Array.from({ length: size }, (_, i) => (
+        <span key={i}>{pad(i + 1)}</span>
+      ))}
+    </div>
+  );
+}
+
+/** Run A: screening on the training set, full evaluation on the validation set, with equal positions aligned. */
+function SplitCoverage({ lang, coverage, trainSize }: { lang: Lang; coverage: Coverage; trainSize: number }) {
   const ja = lang === "ja";
-  const columns = COVERAGE_COLUMNS[coverage.size];
-  if (!columns) throw new Error(`No grid layout for ${coverage.size} rows`);
-  const positions = Array.from({ length: coverage.size }, (_, i) => i + 1);
-  const label = (name: string) =>
-    name === "baseline" ? (ja ? "ベースライン" : "Baseline") : ja ? `候補 ${candidateNumber(name)}` : `Candidate ${candidateNumber(name)}`;
-
+  const grid = POSITION_GRID[trainSize];
+  if (!grid) throw new Error(`No grid layout for ${trainSize} positions`);
+  const positions = Array.from({ length: trainSize }, (_, i) => i + 1);
   return (
     <div>
-      <p className="mb-2 text-xs font-medium text-muted-foreground">{title}</p>
+      <p className="mb-2 text-xs font-medium text-muted-foreground">
+        {ja
+          ? `Run A：各候補の上の段が訓練用（${trainSize} 件）、下の段が検証用（${coverage.size} 件）`
+          : `Run A: for each candidate, the upper track is the training set (${trainSize} rows) and the lower track the validation set (${coverage.size} rows)`}
+      </p>
       <div className="overflow-x-auto pb-1">
-        <div className={`space-y-1.5 ${coverage.size > 12 ? "min-w-[26rem] sm:min-w-[36rem]" : ""}`}>
-          <div className="grid grid-cols-1 gap-x-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
-            <span className="hidden sm:block" />
-            <div className={`grid ${columns} gap-0.5 text-center text-[9px] tabular-nums text-muted-foreground sm:gap-1 sm:text-[10px]`}>
-              {positions.map((position) => (
-                <span key={position}>{pad(position)}</span>
-              ))}
-            </div>
+        <div className="min-w-[30rem] space-y-3 sm:min-w-[36rem]">
+          <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2">
+            <span />
+            <PositionHeader size={trainSize} />
+          </div>
+          {coverage.candidates.map((candidate) => {
+            const screened = new Set(candidate.screening_positions);
+            return (
+              <div key={candidate.candidate} className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-2">
+                <div className="row-span-3 self-center text-sm leading-tight text-foreground">
+                  {coverageLabel(lang, candidate.candidate)}
+                  <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
+                    {candidate.round === null
+                      ? ja
+                        ? "screening なし"
+                        : "no screening"
+                      : ja
+                        ? `ラウンド ${candidate.round} で受理`
+                        : `accepted in round ${candidate.round}`}
+                  </span>
+                </div>
+                <div className={`grid ${grid} gap-0.5 sm:gap-1`}>
+                  {positions.map((position) => (
+                    <span
+                      key={position}
+                      title={`${ja ? "訓練用" : "Training"} ${pad(position)}${screened.has(position) ? (ja ? "：screening で解いた" : ": solved in screening") : ""}`}
+                      className={`${COVERAGE_CELL} ${screened.has(position) ? FILL.coral : "bg-muted"}`}
+                    />
+                  ))}
+                </div>
+                <div className={`grid ${grid} h-3 gap-0.5 sm:gap-1`}>
+                  {positions.map((position) => (
+                    <span key={position} className="flex justify-center">
+                      {screened.has(position) && position <= coverage.size && (
+                        <span aria-hidden className="h-full w-0.5 rounded-full bg-accent" />
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <div className={`grid ${grid} gap-0.5 sm:gap-1`}>
+                  {positions.map((position) => {
+                    if (position > coverage.size) return <span key={position} />;
+                    const missing = candidate.missing_positions.includes(position);
+                    return (
+                      <span
+                        key={position}
+                        title={`${ja ? "検証用" : "Validation"} ${pad(position)}: ${
+                          missing ? (ja ? "解かれなかった" : "not solved") : ja ? "全件評価で解いた" : "solved in the full evaluation"
+                        }`}
+                        className={missing ? SKIPPED_CELL : `${COVERAGE_CELL} ${FILL.blue}`}
+                      >
+                        {missing ? "×" : null}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Run B: screening and full evaluation on the same training set. */
+function SameSetCoverage({ lang, coverage }: { lang: Lang; coverage: Coverage }) {
+  const ja = lang === "ja";
+  const grid = POSITION_GRID[coverage.size];
+  if (!grid) throw new Error(`No grid layout for ${coverage.size} positions`);
+  const positions = Array.from({ length: coverage.size }, (_, i) => i + 1);
+  return (
+    <div>
+      <p className="mb-2 text-xs font-medium text-muted-foreground">
+        {ja
+          ? `Run B：screening も全件評価も訓練用の ${coverage.size} 件`
+          : `Run B: screening and full evaluation both on the ${coverage.size} training rows`}
+      </p>
+      <div className="overflow-x-auto pb-1">
+        <div className="min-w-[30rem] space-y-2 sm:min-w-[36rem]">
+          <div className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-2">
+            <span />
+            <PositionHeader size={coverage.size} />
           </div>
           {coverage.candidates.map((candidate) => (
-            <div
-              key={candidate.candidate}
-              className="grid grid-cols-1 items-center gap-x-3 gap-y-1 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-y-0"
-            >
+            <div key={candidate.candidate} className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-2">
               <div className="text-sm leading-tight text-foreground">
-                {label(candidate.candidate)}
+                {coverageLabel(lang, candidate.candidate)}
                 {candidate.round !== null && (
-                  <span className="ml-2 text-[11px] leading-snug text-muted-foreground sm:ml-0 sm:block">
-                    {ja
-                      ? `ラウンド ${candidate.round}：${candidate.screening_positions.map(pad).join("・")}`
-                      : `Round ${candidate.round}: ${candidate.screening_positions.map(pad).join(", ")}`}
+                  <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
+                    {ja ? `ラウンド ${candidate.round} で受理` : `accepted in round ${candidate.round}`}
                   </span>
                 )}
               </div>
-              <div className={`grid ${columns} gap-0.5 sm:gap-1`}>
+              <div className={`grid ${grid} gap-0.5 sm:gap-1`}>
                 {positions.map((position) => {
                   const missing = candidate.missing_positions.includes(position);
                   const screened = candidate.screening_positions.includes(position);
-                  const state = missing ? (ja ? "評価されなかった" : "not evaluated") : ja ? "評価された" : "evaluated";
                   return (
                     <span
                       key={position}
-                      title={`${label(candidate.candidate)} · ${pad(position)}: ${state}`}
-                      className={`flex h-6 items-center justify-center rounded-[3px] text-xs font-bold ${
-                        missing ? "border border-dashed border-stone-400 text-accent dark:border-stone-500" : FILL.blue
-                      } ${screened ? "ring-2 ring-accent ring-offset-1 ring-offset-background" : ""}`}
+                      title={`${pad(position)}: ${missing ? (ja ? "解かれなかった" : "not solved") : ja ? "全件評価で解いた" : "solved in the full evaluation"}`}
+                      className={`${missing ? SKIPPED_CELL : `${COVERAGE_CELL} ${FILL.blue}`} ${
+                        screened ? "ring-2 ring-accent ring-offset-1 ring-offset-background" : ""
+                      }`}
                     >
                       {missing ? "×" : null}
                     </span>
@@ -653,35 +763,28 @@ function RowCoverage({ lang }: { lang: Lang }) {
   const ja = lang === "ja";
   return (
     <Figure
-      caption={ja ? "全件評価で解かれた事例" : "Rows solved in each full evaluation"}
+      caption={ja ? "全件評価で解かれた事例と、screening で解いた事例の番号" : "Rows solved in each full evaluation, and the positions solved in screening"}
       legend={[
-        { label: ja ? "評価された事例" : "Evaluated", swatch: square(FILL.blue) },
+        { label: ja ? "screening で解いた事例" : "Solved in screening", swatch: square(FILL.coral) },
+        { label: ja ? "全件評価で解いた事例" : "Solved in the full evaluation", swatch: square(FILL.blue) },
         {
-          label: ja ? "評価されなかった事例" : "Not evaluated",
+          label: ja ? "全件評価で解かれなかった事例" : "Not solved in the full evaluation",
           swatch: <span aria-hidden className="inline-block h-3 w-3 shrink-0 rounded-[3px] border border-dashed border-stone-400" />,
         },
         {
-          label: ja ? "候補を生んだ screening の事例と同じ位置" : "Same position as a screening row that produced the candidate",
-          swatch: <span aria-hidden className="inline-block h-3 w-3 shrink-0 rounded-[3px] ring-2 ring-accent ring-offset-1 ring-offset-background" />,
+          label: ja ? "同じ番号" : "Same position",
+          swatch: <span aria-hidden className="inline-block h-3 w-0.5 shrink-0 rounded-full bg-accent" />,
         },
       ]}
       note={
         ja
-          ? "列の番号はデータセットの中の位置。候補の名前に添えた数字は、その候補を生んだ screening の 3 件の位置（訓練用）。Run A の検証用には 13 番目以降の事例がない。"
-          : "Column numbers are positions in the dataset. The numbers next to each candidate are the positions of the three training rows in the screening that produced it. Run A's validation set has no row past the 12th."
+          ? "列の番号は、データセットの中での順番（事例の名前の番号と同じ）。Run A では、訓練用と検証用の同じ番号を縦にそろえた。screening で解いた番号の真下にある検証用の事例が、全件評価で解かれていない。検証用には 13 番より後の事例がない。Run B では、screening で解いた事例（オレンジの枠）がそのまま外れた。"
+          : "Column numbers are positions in the dataset (the same as the numbers in the row names). For run A, equal positions in the training and validation sets are aligned. The validation rows directly below the positions solved in screening were not solved in the full evaluation. The validation set has nothing past position 12. In run B, the rows solved in screening (orange outline) were the ones left out."
       }
     >
       <div className="space-y-6">
-        <CoveragePanel
-          lang={lang}
-          title={ja ? "Run A：検証用の 12 件で全件評価" : "Run A: full evaluations on the 12 validation rows"}
-          coverage={figures.run_a.coverage}
-        />
-        <CoveragePanel
-          lang={lang}
-          title={ja ? "Run B：訓練用の 25 件で全件評価" : "Run B: full evaluations on the 25 training rows"}
-          coverage={figures.run_b.coverage}
-        />
+        <SplitCoverage lang={lang} coverage={figures.run_a.coverage} trainSize={figures.baseline_errors.sizes.train} />
+        <SameSetCoverage lang={lang} coverage={figures.run_b.coverage} />
       </div>
     </Figure>
   );

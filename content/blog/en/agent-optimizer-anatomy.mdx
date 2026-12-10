@@ -13,20 +13,20 @@ If you try to learn how it works, you find the explanation spread over six Learn
 
 So I built an agent that reviews expense reports, put it through Agent Optimizer, and recorded what happened behind the scenes. I built it as a hosted agent. Foundry has two kinds of agents: prompt agents, which you set up in the portal with instructions and tools, and hosted agents, which run code you write in a container. Because a hosted agent runs my own code, the agent itself can record which requests Agent Optimizer sent and with which configuration. Hosted agents are optimized from the Azure Developer CLI (azd).
 
-Here is what I wanted to find out, and what I found. The numbers come from the run where I specified the optimization targets and the number of candidates myself (run A; section 2.7).
+The figure below shows what Agent Optimizer exchanges with what, and marks with (1) to (6) where each of the six questions I wanted to answer comes up.
 
-- **What it sends, how many times, in what order.** The official blog's "try a change on a few examples first, then fully evaluate only the promising candidates" really happened. A few meant three: the configuration being improved (the parent) and a version with one part rewritten (the child) solved the same three examples and were compared (chapter 3).
-- **What gets rewritten, and how.** Every rewrite made the instructions and other parts longer, and concrete values from the three examples it tried were written into them (chapter 4).
-- **What the scoring looks at.** The evaluator that judges whether an answer follows the request saw only the query and the final answer. What set the direction of the improvement was probably the scoring criteria attached to each example, which state the expected values (chapter 5).
-- **How a rewritten configuration arrives.** Each time a rewritten configuration was tried, a draft version of the agent was created, and the agent, once started, fetched its configuration from Agent Optimizer's API (chapter 6).
-- **What it costs.** The model cost was JPY 277, 12% above the ceiling returned by the estimation API. The biggest item was scoring against those per-example criteria, which no estimate includes (chapter 7).
-- **Whether the improvement holds on data the optimizer did not use.** Accuracy rose from 40% to 48%, but with this many examples the gain cannot be told apart from noise (chapter 8).
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="question-map" />
 
-Statements from official material carry a citation. What I read in public source code and API definitions is introduced with "in the code", and my own inferences are hedged with "probably", "I think", or "appears to", to keep them apart from what I observed.
+Here is what I found, up front. The numbers come from the run where I specified the optimization targets and the number of candidates myself (run A; section 2.7).
 
-<ArchifyDiagram slug="agent-optimizer-anatomy" name="evidence-sources" />
+1. **What it sends, how many times, in what order.** The official blog's "try a change on a few examples first, then fully evaluate only the promising candidates" really happened. A few meant three: the configuration being improved (the parent) and a version with one part rewritten (the child) solved the same three examples and were compared (chapter 3).
+2. **What gets rewritten, and how.** Every rewrite made the instructions and other parts longer, and concrete values from the three examples it tried were written into them (chapter 4).
+3. **What the scoring looks at.** The evaluator that judges whether an answer follows the request saw only the query and the final answer. What set the direction of the improvement was probably the scoring criteria attached to each example, which state the expected values (chapter 5).
+4. **How a rewritten configuration reaches the agent.** Each time a rewritten configuration was tried, a draft version of the agent was created, and the agent, once started, fetched its configuration from Agent Optimizer's API (chapter 6).
+5. **What it costs.** The model cost was JPY 277, 12% above the ceiling returned by the estimation API. The biggest item was scoring against those per-example criteria, which no estimate includes (chapter 7).
+6. **Whether the improvement holds on data the optimizer did not use.** Accuracy rose from 40% to 48%, but with this many examples the gain cannot be told apart from noise (chapter 8).
 
-For readers implementing a hosted agent, the details I read in the code and API definitions are collected in appendix A.
+Statements from official material carry a citation. What I read in public source code and API definitions is introduced with "in the code", and my own inferences are hedged with "probably", "I think", or "appears to", to keep them apart from what I observed. For readers implementing a hosted agent, the details I read in the code and API definitions are collected in appendix A.
 
 > This reflects December 2026, using azd 1.40.1 with the `microsoft.foundry` extension 1.3.0 and the package `azure-ai-agentserver-optimization` 1.0.0b1. Agent Optimizer changes quickly, so the behavior described here may change with other versions.
 
@@ -36,7 +36,21 @@ As groundwork for reading the observations, this chapter summarizes the mechanis
 
 ### 1.1 The parts it rewrites, and three model roles
 
-A hosted agent's configuration consists of instructions (the system prompt), tool definitions, skills, and the name of the model to use. At startup, the agent's code calls `load_config()`, a function from a dedicated package, to load them. Agent Optimizer makes variants of this configuration. There are four targets. Instructions, skills, and tools become targets automatically when their files exist, and the model becomes a target when you specify models to compare ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [run and configure](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)).
+A hosted agent's configuration consists of instructions (the system prompt), tool definitions, skills, and the name of the model to use. At startup, the agent's code calls `load_config()` from the package [azure-ai-agentserver-optimization](https://pypi.org/project/azure-ai-agentserver-optimization/) to load them. Shortened, the example in Learn looks like this ([optimizer-ready](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/make-agent-optimizer-ready)).
+
+```python
+from azure.ai.agentserver.optimization import load_config
+
+config = load_config()  # call once at startup
+
+model = config.model                          # the model to use
+instructions = config.compose_instructions()  # the instructions, with a list of skills appended if any
+tool_definitions = config.tool_definitions    # the tool definitions
+```
+
+Normally, `load_config()` reads the files in `.agent_configs/baseline/` next to the code. During optimization the agent's code stays the same: the same `load_config()` returns the configuration Agent Optimizer rewrote (chapter 6 shows how).
+
+Agent Optimizer makes variants of this configuration. There are four targets. Instructions, skills, and tools become targets automatically when their files exist, and the model becomes a target when you specify models to compare ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [run and configure](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)).
 
 | Target | What changes | Enabled for hosted agents when |
 |---|---|---|
@@ -49,13 +63,15 @@ With the model as a target, configurations that differ in the model solving the 
 
 Three models with different roles take part: the **agent's own model**, which solves the tasks; the **Eval model**, which scores the answers; and the **Optimization model**, which works out how to rewrite the configuration. This article calls the Eval model the judge and the Optimization model the reflector, the name the official blog uses. The reflector reads the records of failed runs (traces), works out why they failed, and proposes targeted changes ([Bhaduria et al. 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)). Only gpt-5 family or DeepSeek models can be the reflector ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)).
 
+The development team writes that the reflector's capability affected the results more than anything else, more than the agent's own model ([Bhaduria et al. 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)). What the reflector is shown matters too. In an experiment where a calculator tool's description was deliberately broken, accuracy rose from 1.5% to 98.5% only when the tool-call record was put into the reason field that comes with each score, where the reflector could read it; without it, accuracy stayed at 1.5% ([Komma et al. 2026b](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/six-lessons-for-reliable-agent-optimizer-gains-on-harder-agents/4551357/)).
+
 The reflector rewrites the configuration, the agent's model solves the tasks with it, and the judge scores the answers.
 
 <ArchifyDiagram slug="agent-optimizer-anatomy" name="rewrite-targets" />
 
-### 1.2 Evaluate, rewrite, evaluate again
+### 1.2 Learn's explanation: evaluate, rewrite, evaluate again
 
-The overview and cost pages describe the flow of an optimization as follows ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)). Here, the configuration before optimization is called the baseline, and a new configuration that Agent Optimizer makes, evaluates, and ranks is called a candidate.
+The Learn overview and cost pages describe the flow of an optimization as follows ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview), [costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)). Here, the configuration before optimization is called the baseline, and a new configuration that Agent Optimizer makes, evaluates, and ranks is called a candidate.
 
 1. The baseline agent solves every example in the dataset, and the judge scores the answers
 2. The reflector reads the results and makes a candidate that fixes weak spots
@@ -64,23 +80,72 @@ The overview and cost pages describe the flow of an optimization as follows ([ov
 
 <ArchifyDiagram slug="agent-optimizer-anatomy" name="official-loop" />
 
-What assigns the scores is called an evaluator. The composite score normalizes each evaluator's score to 0–1 and averages them. A difference under 0.03 is to be read as noise, and 0.03–0.10 as a moderate improvement ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)). The official blog warns that this value is not the fraction of examples that passed ([Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)).
+What assigns the scores is called an evaluator. An evaluator scores the agent's answer to each example. The composite score in step 4 combines those scores into one number, computed like this ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)):
 
-The development team writes that the reflector's capability affected the results more than anything else, more than the agent's own model ([Bhaduria et al. 2026](https://commandline.microsoft.com/the-agent-optimization-loop-and-how-we-built-it-in-foundry/)). What the reflector is shown matters too. In an experiment where a calculator tool's description was deliberately broken, accuracy rose from 1.5% to 98.5% only when the evaluator put the tool-call record into its reason field, where the reflector could read it; without it, accuracy stayed at 1.5% ([Komma et al. 2026b](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/six-lessons-for-reliable-agent-optimizer-gains-on-harder-agents/4551357/)).
+- Every evaluator's score is rescaled to the range 0–1. For an evaluator where lower is better, the score is flipped so that higher is better
+- The rescaled scores are averaged over all evaluators and all examples
 
-### 1.3 Try on a few, fully evaluate only the promising
+For example, with two evaluators and a dataset of 10 examples, the composite score is the mean of 20 scores. A difference under 0.03 is to be read as noise, and 0.03–0.10 as a moderate improvement ([overview](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-overview)). The official blog warns that this value is not the fraction of examples that passed ([Masina 2026](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/agent-optimizer-in-microsoft-foundry-from-evaluation-to-a-better-agent/4576836)). Section 5.1 shows which scores were actually averaged in this experiment.
 
-If every candidate were evaluated on the whole dataset, as in the flow in section 1.2, the agent runs and scoring calls would pile up. An official blog post spends one paragraph on how the search actually proceeds. In each round, a rewritten variant is first tried on a few examples, and only promising ones are evaluated on the whole dataset, which keeps costs down. The best candidates are not narrowed down to one. Candidates that win on different examples are kept as well (a Pareto frontier), and the starting point for the next variant (the parent) is chosen from them ([Komma et al. 2026a](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/from-good-to-great-we-put-agent-optimizer-to-the-test-in-microsoft-foundry/4543982)).
+In this flow, every new candidate means having the agent solve every example in the dataset and scoring the answers.
 
-The same post names GEPA ([Agrawal et al. 2026](https://arxiv.org/abs/2507.19457)) as an example of this kind of reflective optimization. GEPA splits the training data into examples used for reflection and examples used to compare candidates (the Pareto set). One improvement step goes like this. A parent is sampled from the Pareto frontier, a small batch (three examples in the paper's experiments) is taken from the reflection examples, and the parent solves it. The reflector reads the records of those solutions and the scoring feedback and writes a child that rewrites part of the parent. Parent and child are compared on the same batch. Only when the child does better is it evaluated on every example in the Pareto set and added to the pool of candidates.
+### 1.3 The official blog's explanation: try on a few, fully evaluate only the promising
 
-In this article, the stage that compares parent and child on a few examples is called screening (the name the optimization job API uses; appendix A.4), and the stage that evaluates the baseline or an accepted child on every example of the dataset is called full evaluation. Section 3.2 shows that a full evaluation did not always cover every example. Passing screening and going on to full evaluation is called acceptance, and an accepted child becomes a candidate. Each child made in a round, accepted or not, is called an attempt.
+An official blog post ([Komma et al. 2026a](https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/from-good-to-great-we-put-agent-optimizer-to-the-test-in-microsoft-foundry/4543982)) describes, in a single paragraph, a different way of proceeding from section 1.2. A rewritten variant is first tried on a few examples, and only promising ones are evaluated on the whole dataset, which keeps costs down. The best candidates are not narrowed down to one. Candidates that win on different examples are kept as well (a Pareto frontier), and the starting point for the next variant (the parent) is chosen from them.
 
-Fitting GEPA's procedure to the official blog's description gives the following loop. Chapter 3 checks how much of it matches the actual behavior.
+That post by Komma et al. names GEPA ([Agrawal et al. 2026](https://arxiv.org/abs/2507.19457)) as an example of this kind of reflective optimization, and the GEPA paper spells out the procedure. The figure below starts from how many runs section 1.2's flow takes and then follows GEPA's procedure one paragraph at a time. It advances as you scroll. The number of examples and which ones are solved are made up for illustration.
 
-<ArchifyDiagram slug="agent-optimizer-anatomy" name="optimization-loop" />
+<GepaWalkthrough>
+<GepaStep id="problem">
 
-The cost page's explanation and estimation formula, on the other hand, never mention screening. They describe every candidate as evaluated on every example of the same dataset ([costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)).
+**Evaluating as in section 1.2.** Say the dataset has 15 examples and two candidates are made. The baseline and both candidates each solve all 15, so the agent runs (1 + 2) × 15 = 45 times. Every additional candidate adds 15 runs, and the number of scoring calls grows the same way.
+
+</GepaStep>
+<GepaStep id="split">
+
+**Split the data in two.** GEPA first splits the training data in two: examples the agent solves to give the reflector material for rewriting (reflection examples), and examples used to compare candidates (comparison examples, which the paper calls the Pareto set).
+
+</GepaStep>
+<GepaStep id="baseline">
+
+**Evaluate the baseline on every comparison example.** First, the original configuration (the baseline) solves every comparison example and is scored. The baseline becomes the first member of the candidate pool.
+
+</GepaStep>
+<GepaStep id="frontier">
+
+**Pick a parent.** After a few improvement steps, the pool holds several candidates. Each step starts by picking one of them as the parent. A candidate can be the parent if it has the best result (ties included) on at least one comparison example. A candidate is still dropped, though, if some other candidate does at least as well on every example. The candidates that remain form the Pareto frontier, and the parent is sampled from it at random, with candidates that are best on more examples more likely to be picked. In the figure, candidate 1 has the highest mean, but candidate 2, which solves examples candidate 1 does not, stays as well, and here candidate 2 is picked. The baseline is dropped because candidate 1 does at least as well on every example.
+
+</GepaStep>
+<GepaStep id="minibatch">
+
+**Try the parent on a few examples.** A small batch is taken from the reflection examples, and the parent solves it and is scored. In the paper's experiments, a batch is three examples.
+
+</GepaStep>
+<GepaStep id="reflect">
+
+**The reflector rewrites one part.** The reflector reads the records of the parent solving the three examples and the scoring feedback, works out what went wrong, and makes a child with one component of the parent's configuration rewritten. In the paper, the component to rewrite is chosen in turn.
+
+</GepaStep>
+<GepaStep id="compare">
+
+**Compare parent and child on the same examples.** The child solves the same three examples and is scored, and the two are compared. If the child does not do better than the parent, it is dropped, and the next step begins. In the figure, parent and child each solved only one of the three, so the child was dropped. A child like this costs only three examples each for the parent and the child.
+
+</GepaStep>
+<GepaStep id="accept">
+
+**Evaluate only a winning child on every comparison example.** Only when the child does better than the parent does it solve every comparison example, get scored, and join the pool. The figure shows a child that solved two of the three and beat the parent. The new candidate 3 solves every example candidate 2 solves, so candidate 2 drops off the frontier. A candidate that joins the pool can be picked as a parent in later steps.
+
+</GepaStep>
+<GepaStep id="best">
+
+**Pick by the mean at the end.** These steps repeat as long as the budget allows, and at the end the candidate with the highest mean score on the comparison examples is returned.
+
+</GepaStep>
+</GepaWalkthrough>
+
+This article calls one improvement step a round. The stage that compares parent and child on a few examples is called screening (the name the optimization job API uses; appendix A.4), and the stage that evaluates the baseline or an accepted child on every example of the dataset is called full evaluation. Section 3.2 shows that a full evaluation did not always cover every example. Passing screening and going on to full evaluation is called acceptance, and an accepted child becomes a candidate. Each child made in a round, accepted or not, is called an attempt.
+
+Sections 1.2 and 1.3 describe candidate evaluation differently. Learn (section 1.2) says each candidate is evaluated on every example of the dataset. The cost page's explanation and estimation formula also leave out screening and count calls on the assumption that every candidate is evaluated on every example of the same dataset ([costs](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-optimizer-costs)). The official blog and the GEPA paper (section 1.3) say candidates are tried on a few examples first, and only promising ones are evaluated on every example. Chapter 3 checks which one actually happens.
 
 ## 2. The experiment
 
@@ -130,21 +195,15 @@ The figure below is the log of the baseline reviewing val-03. The agent called t
 
 The instructions and tool descriptions are as plain as what a developer would write first. The instructions give the role, say to check the policy with the tools and not to guess anything the policy does not say, and ask for the answer in a fixed four-line format. Each tool description is one sentence, such as "Gets the policy for an expense category."
 
-```md
-あなたは株式会社コントソ経理部で、経費精算の一次審査を担当するアシスタントです。
-
-申請 ID を受け取ったら、ツールで申請の内容、申請者、経費の規程を確認し、規程に照らして明細を 1 件ずつ審査してください。規程に書かれていないことは推測で決めないでください。
-```
-
-(The agent works in Japanese. The instructions say: you are the first-pass expense reviewer at Contoso's accounting department; when you get a report ID, check the report, the applicant, and the policy with the tools, review each line against the policy, and do not guess anything the policy does not say.)
-
 There are two skills, each with a one-line body. To read a skill's body, the model uses a tool called `load_skill` built into the agent's code (appendix A.2). This tool is not an optimization target; it is separate from the five tools that look up expense data.
 
 I made room for improvement by making the data harder, not by breaking the instructions: the boundary between tax-included and tax-excluded, the one rule compared including tax, date boundaries, and whether a receipt is needed after currency conversion.
 
-The baseline is made of these five files.
+The baseline is made of these five files. Select a file name to see its contents.
 
-<ArchifyDiagram slug="agent-optimizer-anatomy" name="baseline-config" />
+<AgentOptimizerBaselineFiles />
+
+(The agent works in Japanese. The instructions say: you are the first-pass expense reviewer at Contoso's accounting department; when you get a report ID, check the report, the applicant, and the policy with the tools, review each line against the policy, and do not guess anything the policy does not say; end the answer with the decision, the violating lines, the reimbursable amount, and the approver in four fixed lines.)
 
 ### 2.4 Data
 
@@ -210,7 +269,7 @@ In run A, I specified the optimization targets, the candidate limit, and how the
 | Candidate limit | 3 | Not specified |
 | Concurrent agent runs | 1 | Not specified |
 
-Both runs used gpt-4.1-mini for the agent, gpt-5.4-mini for the judge, and gpt-5.4 for the reflector. Only the judge was deployed with the DataZoneStandard deployment type instead of Global Standard: in my subscription, the Global Standard quota for gpt-5.4-mini was taken by other deployments, and DataZone costs 10% more. The agent's configuration file `metadata.yaml` (the figure in section 2.3) said temperature 0, but that did not take effect during optimization (section 6.4). The region was East US 2, and both runs were on December 7, 2026.
+Both runs used gpt-4.1-mini for the agent, gpt-5.4-mini for the judge, and gpt-5.4 for the reflector. Only the judge was deployed with the DataZoneStandard deployment type instead of Global Standard: in my subscription, the Global Standard quota for gpt-5.4-mini was taken by other deployments, and DataZone costs 10% more. The agent's configuration file `metadata.yaml` (section 2.3) said temperature 0, but that did not take effect during optimization (section 6.4). The region was East US 2, and both runs were on December 7, 2026.
 
 <ArchifyDiagram slug="agent-optimizer-anatomy" name="run-setups" />
 
@@ -220,11 +279,18 @@ The flow of requests that reached the agent matched the GEPA procedure in sectio
 
 ### 3.1 How run A went
 
-Run A finished in 46 minutes. The figure below puts the job and candidate states visible through the API (bands) and the batches of requests the agent received (bars) on one time axis. A candidate is "generating" while a rewritten variant is being made and tried, and "evaluating" while an accepted one goes through full evaluation (appendix A.4).
+Run A finished in 46 minutes. The API's candidate list shows only the three accepted ones. A candidate is "generating" while a rewritten variant is being made and tried, and "evaluating" while an accepted one goes through full evaluation (appendix A.4). Candidate 1, for example, stayed "generating" for 14 minutes, and the API does not say what happened in that time.
 
-<AgentOptimizerChart name="run-a-timeline" />
+The agent's side recorded it. Splitting the requests the agent received by the configuration it was running and the process that served them gives nine groups with the same shape as one improvement step of GEPA in section 1.3. A round went like this.
 
-The API's candidate list shows only the three accepted ones. Candidate 1 stayed "generating" for 14 minutes, and the API does not say what happened in that time. The agent's side recorded it: in those 14 minutes, four pairs of batches arrived, a parent and a child each solving three rows. Splitting the requests the agent received by the configuration it was running and the process that served them gives nine rounds. Of the nine attempts, three children were accepted and became candidates 1 to 3. I mapped each request to its row through the report ID in the query.
+1. The parent solves three rows taken from the training set. The parent was the baseline through round 8 and candidate 2 in round 9
+2. The reflector rewrites one component of the parent's configuration (the instructions, one skill, or the tool descriptions) to make a child
+3. A new draft version of the agent (chapter 6) starts with the child's configuration and solves the same three rows
+4. If the child is accepted, it is fully evaluated on the validation data and added as a candidate. If not, it is dropped and the next round starts
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="screening-round" />
+
+Here are the nine rounds. Of the nine attempts, three children were accepted and became candidates 1 to 3. I mapped each request to its row through the report ID in the query.
 
 | Round | 3 rows solved (training) | Component rewritten | Correct by my scoring (parent → child) | Result |
 |---|---|---|---|---|
@@ -238,14 +304,9 @@ The API's candidate list shows only the three accepted ones. Candidate 1 stayed 
 | 8 | train-09, 02, 14 | Five tools | 1 → 1 | Candidate 2 |
 | 9 | train-25, 25, 14 | Instructions (parent: candidate 2) | 2 → 3 | Candidate 3 |
 
-A round went like this.
+The figure below lays the same nine rounds out in time. Bands are the job and candidate states visible through the API, and bars are the batches of requests the agent received. A round is a green bar (the parent solving three rows) followed right away by the child's bar. Only after a round whose child was accepted does a full-evaluation bar follow in the top track. After the baseline's full evaluation, the 14 minutes or so of "generating candidate 1" hold rounds 1 to 4.
 
-1. The parent solves three rows taken from the training set. The parent was the baseline through round 8 and candidate 2 in round 9
-2. The reflector rewrites one component of the parent's configuration (the instructions, one skill, or the tool descriptions) to make a child
-3. A new draft version of the agent (chapter 6) starts with the child's configuration and solves the same three rows
-4. If the child is accepted, it is fully evaluated on the validation data and added as a candidate. If not, it is dropped and the next round starts
-
-<ArchifyDiagram slug="agent-optimizer-anatomy" name="screening-round" />
+<AgentOptimizerChart name="run-a-timeline" />
 
 This has the same shape as the GEPA procedure in section 1.3, and three rows is the same number as in the paper's experiments. Picking the component to rewrite one at a time, in turn (chapter 4), matches what the GEPA paper calls round-robin selection ([Agrawal et al. 2026](https://arxiv.org/abs/2507.19457)). A round took about three and a half minutes.
 
@@ -255,17 +316,21 @@ The correct counts in the table come from my scoring, not from the judge's score
 
 ### 3.2 Rows left out of the full evaluation
 
-A full evaluation did not mean that every row was evaluated. The baseline solved validation rows val-01 to val-12 one at a time, in that order (concurrency was set to 1). Candidates 1 and 2, however, were evaluated on 10 rows, not 12. The two rows did not fail to reach the agent; the evaluation run itself had 10 items. The API response gives no reason for leaving them out.
+A full evaluation did not mean that every row was evaluated. The baseline solved all 12 validation rows (val-01 to val-12), one at a time and in that order (concurrency was set to 1). In the full evaluations of candidates 1 and 2, however, 2 of the 12 rows were not solved. The two requests were not lost on the way; the evaluation run had only 10 items to begin with. The API response gives no reason for leaving them out.
 
-The rows left out follow a rule: the validation rows at the same positions in the dataset (counting from the top) as the screening rows that produced the candidate were skipped. The number in each row name is the row's position in its dataset.
+The two rows left out had the same numbers as the rows solved in the screening that produced the candidate. The training and validation sets are separate datasets, and the rows in each are numbered 1, 2, and so on; the number in each row name is that number. Following candidate 1 step by step:
 
-- Candidate 1 was accepted in round 4, whose screening rows were train-21, 05, and 03. Its full evaluation left out val-05 and val-03; the validation set has no 21st row.
-- For candidate 2 (round 8: train-09, 02, 14), val-09 and val-02 were left out.
-- For candidate 3 (round 9: train-25, 25, 14), the validation set has neither a 25th nor a 14th row, so all 12 rows were evaluated.
+1. Candidate 1 was accepted in the screening of round 4, where it solved training rows 21, 5, and 3 (train-21, train-05, train-03)
+2. The full evaluation of candidate 1 did not solve validation rows 5 and 3 (val-05, val-03)
+3. The validation set has no row 21, so two rows were left out
+
+train-05 and val-05 are entirely different rows; only their number is the same. For candidate 2 (round 8: training rows 9, 2, and 14), validation rows 9 and 2 were left out. Candidate 3 (round 9: rows 25, 25, and 14) was evaluated on all 12 rows, because the validation set has neither a row 25 nor a row 14.
+
+The figure below lines up rows with the same number in the training and validation sets. The validation rows directly below the numbers solved in screening were not solved in the full evaluation.
 
 <AgentOptimizerChart name="row-coverage" />
 
-As the lower panel shows, the same rule holds in run B (section 3.4). train-05 and val-05 have different names (`name`), yet they correspond as the fifth row of each dataset. Agent Optimizer probably identifies rows by their position in the dataset, not by name, and does not rerun in the full evaluation the positions it already ran in screening. With separate training and validation sets, that skips validation rows that have nothing to do with screening.
+As the lower panel shows, the same rule holds in run B (section 3.4). Run B's full evaluations used the training set only, so the rows left out were the very rows solved in screening. Agent Optimizer probably keeps track of rows by number (their position in the dataset), not by name, and does not rerun in the full evaluation the numbers it already solved in screening. With a single dataset, that is a reasonable way to skip rows already solved. With separate training and validation sets, though, it leaves out validation rows that share only a number and have nothing to do with screening.
 
 So for candidates 1 and 2, the score Agent Optimizer gave each candidate (`avgScore`; the Agent Optimizer score below) is not a comparison with the baseline on the same rows either. Section 5.2 looks at how this score was computed, together with how rows are scored.
 
@@ -667,14 +732,14 @@ The reflector's input is not visible, but markers can partly show what it contai
 
 ## 10. Summary
 
-Here are the opening questions, answered from the observations.
+Here is the figure from the introduction again, with the same layout, filled in with what the observations showed.
 
 <ArchifyDiagram slug="agent-optimizer-anatomy" name="summary-map" />
 
 1. **What is sent, how many times, in what order.** Each round had a parent and a child solve the same three training rows, and the child was fully evaluated only when it was accepted. This flow matched the GEPA procedure. The full evaluations, however, skipped the rows at the screening rows' positions. Run A had 98 agent runs, twice the cost page's formula.
 2. **What gets rewritten, and how.** One component per round was rewritten in turn, and each grew 9 to 52 times. Concrete examples from the three screening rows went in too. Tool schemas did not change, and no reasons for the changes were given anywhere.
 3. **What the scoring looks at.** `task_adherence` saw only the query and the final answer, and its verdicts agreed with correctness 39% of the time in run A and 49% in run B. What set the direction of the improvement was probably the row criteria, which state the expected values.
-4. **How a rewritten configuration arrives.** Each attempt got a draft version, and `load_config()` fetched its configuration from the resolver. `OPTIMIZATION_CONFIG` was not used, and the temperature did not arrive.
+4. **How a rewritten configuration reaches the agent.** Each attempt got a draft version, and `load_config()` fetched its configuration from the resolver. `OPTIMIZATION_CONFIG` was not used, and the temperature was not passed on.
 5. **What it costs.** Run A's model cost was JPY 277, 12% above the estimation API's ceiling. The row-criteria scoring, which no estimate includes, was about 40% of the total.
 6. **Whether the improvement holds on data the optimizer did not use.** Run A's winner went from 40% to 48% on the holdout, but this many rows cannot tell that apart from noise. Run B's winner did not improve.
 
