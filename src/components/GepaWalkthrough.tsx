@@ -10,7 +10,19 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
  * Its examples and results are illustrative; the procedure follows Agrawal et al. (GEPA, Algorithm 1–2).
  */
 
-export const GEPA_STEPS = ["problem", "split", "baseline", "frontier", "minibatch", "reflect", "compare", "accept", "best"] as const;
+export const GEPA_STEPS = [
+  "problem",
+  "split",
+  "baseline",
+  "parent",
+  "minibatch",
+  "reflect",
+  "compare",
+  "accept",
+  "frontier",
+  "pick",
+  "best",
+] as const;
 export type GepaStepId = (typeof GEPA_STEPS)[number];
 
 type Lang = "ja" | "en";
@@ -23,15 +35,16 @@ const COMPARISON = 5;
 /** Which of the five comparison examples each candidate solves, and the step from which it is in the pool. */
 const POOL: Candidate[] = [
   { key: "baseline", solves: [0, 1, 0, 0, 0], from: at("baseline") },
-  { key: "c1", solves: [0, 1, 1, 1, 0], from: at("frontier") },
+  { key: "c1", solves: [0, 1, 1, 1, 0], from: at("accept") },
   { key: "c2", solves: [1, 0, 0, 0, 1], from: at("frontier") },
-  { key: "c3", solves: [1, 0, 1, 1, 1], from: at("accept") },
+  { key: "c3", solves: [1, 0, 1, 1, 1], from: at("best") },
 ];
-/** The three feedback examples taken as the round's batch, and how parent and child did on them. */
-const BATCH = [1, 4, 7];
-const PARENT_BATCH = [1, 0, 0];
-const CHILD_REJECTED = [0, 1, 0];
-const CHILD_ACCEPTED = [1, 1, 0];
+/** The two rounds the figure follows: the feedback examples taken as the batch, and how parent and child did on them. */
+type Round = { batch: number[]; parent: number[]; child: number[] };
+const ROUNDS: Record<1 | 2, Round> = {
+  1: { batch: [1, 4, 7], parent: [1, 0, 0], child: [0, 1, 0] },
+  2: { batch: [2, 5, 9], parent: [0, 1, 0], child: [1, 1, 0] },
+};
 
 const TEXT = {
   ja: {
@@ -42,41 +55,48 @@ const TEXT = {
     problemTitle: "1.2 節の流れのまま評価すると",
     runs: "15 回",
     problemTotal: "エージェントの実行：15 件 × 3 = 45 回",
-    problemNote: "候補が 1 つ増えるたびに、15 回増える",
+    problemNote: "候補が 1 つ増えるたびに 15 回増える。成績の悪い候補でも同じ",
     pool: "候補の集まり",
     empty: "まだ空",
-    later: "改良を何回か重ねたあと",
+    later: "ラウンドを何回か重ねたあと",
+    muchLater: "さらにラウンドを重ねたあと",
     names: { baseline: "ベースライン", c1: "候補 1", c2: "候補 2", c3: "候補 3" } as Record<Key, string>,
     frontierTag: "フロンティア",
     outTag: "外れる",
     parentTag: "親",
     newTag: "加わった",
     bestTag: "★ 平均が最高",
-    round: "1 回の改良",
-    parent: "親：候補 2",
-    reflector: "反省役",
-    reflectorSub: "記録とフィードバックを読み、1 か所を書き換える",
-    child: "子：指示文を書き換えたもの",
-    childAccepted: "子（親を上回った場合）",
-    gateIdle: "子は親を上回ったか",
+    roundIdle: "1 回の改良（ラウンド）",
+    roundLabel: ["", "ラウンド 1", "ラウンド 2"],
+    roundNext: "次のラウンド",
+    parent: "親",
+    sep: "：",
+    parentOpen: "フロンティアから選ぶ",
+    stage2: "親が 3 件を解く",
+    stage3: "反省役が子を作る",
+    stage3Sub: ["", "記録と採点を読み、指示文を書き換える", "記録と採点を読み、スキルを書き換える"],
+    stage4: "子が同じ 3 件を解く",
     gateNo: "親 1/3、子 1/3：上回らない → 子を捨てる",
     gateYes: "親 1/3、子 2/3：上回った → 受理",
-    fullIdle: "上回った子だけ、比較用の全件で評価",
-    fullBaseline: "ベースラインを比較用の 5 件で評価",
-    fullChild: "子を比較用の 5 件で評価 → 候補 3",
+    runsNo: "このラウンドの実行：親 3 + 子 3 = 6 回",
+    runsYes: "このラウンドの実行：6 + 全件評価 5 = 11 回",
+    stage5: "受理した子を比較用の全件で評価",
+    stage5Done: "→ 候補 1 として加える",
     repeat: "予算の限り繰り返し、比較用での平均が最も高い候補を返す",
     solved: "解けた",
     unsolved: "解けなかった",
     aria: [
       "図：データセットの 15 件を、ベースラインと候補 2 つがそれぞれ解き、エージェントの実行は 45 回になる。",
       "図：訓練データを、反省用の 10 件と比較用の 5 件に分けた。",
-      "図：ベースラインが比較用の 5 件を解いて採点され、候補の集まりに入った。",
-      "図：候補の集まりに 3 つの候補が並ぶ。候補 1 と候補 2 がパレートフロンティアに残り、候補 2 が親に選ばれた。",
-      "図：反省用から 3 件を取り出し、親が解いた。解けたのは 3 件中 1 件。",
-      "図：反省役が、親の指示文を書き換えて子を作った。",
-      "図：子も同じ 3 件中 1 件しか解けず、親を上回らないので捨てられた。",
-      "図：子が 3 件中 2 件を解いて親を上回り、比較用の 5 件で評価されて候補 3 として加わった。",
-      "図：比較用での平均が最も高い候補 3 が選ばれた。",
+      "図：ベースラインが比較用の 5 件を解いて採点され、候補の集まりに入った。右側に、ラウンドの段階①〜⑤が並ぶ。",
+      "図：ラウンド 1 の①。候補の集まりにはベースラインしかないので、ベースラインが親になる。",
+      "図：ラウンド 1 の②。反省用から 3 件を取り出して親に解かせた。解けたのは 3 件中 1 件。",
+      "図：ラウンド 1 の③。反省役が、親の指示文を書き換えて子を作った。",
+      "図：ラウンド 1 の④。子も同じ 3 件中 1 件しか解けず、親を上回らないので捨てられた。実行は 6 回。",
+      "図：ラウンド 2。別の 3 件で、スキルを書き換えた子が 3 件中 2 件を解いて親を上回り、受理された。⑤で比較用の 5 件を解き、候補 1 として加わった。実行は 11 回。",
+      "図：ラウンドを重ねたあとの候補の集まり。事例ごとに一番を取った候補 1 と候補 2 がフロンティアに残り、ベースラインは外れる。",
+      "図：次のラウンドの①。フロンティアから、候補 2 が親に選ばれた。",
+      "図：候補 2 の子が候補 3 として加わり、候補 2 はフロンティアから外れた。比較用での平均が最も高い候補 3 が選ばれる。",
     ],
   },
   en: {
@@ -87,41 +107,48 @@ const TEXT = {
     problemTitle: "Evaluating as in section 1.2",
     runs: "15 runs",
     problemTotal: "Agent runs: 15 examples × 3 = 45",
-    problemNote: "Each new candidate adds 15 more",
+    problemNote: "Each new candidate adds 15 more, even a worse one",
     pool: "Candidate pool",
     empty: "empty",
     later: "after a few rounds",
+    muchLater: "after more rounds",
     names: { baseline: "Baseline", c1: "Cand. 1", c2: "Cand. 2", c3: "Cand. 3" } as Record<Key, string>,
     frontierTag: "frontier",
     outTag: "dropped",
     parentTag: "parent",
     newTag: "added",
     bestTag: "★ best mean",
-    round: "One improvement step",
-    parent: "Parent: cand. 2",
-    reflector: "Reflector",
-    reflectorSub: "reads the records and feedback, rewrites one part",
-    child: "Child: instructions rewritten",
-    childAccepted: "Child (if it beats the parent)",
-    gateIdle: "Does the child beat the parent?",
-    gateNo: "Parent 1/3, child 1/3: no gain → drop the child",
+    roundIdle: "One improvement step (a round)",
+    roundLabel: ["", "Round 1", "Round 2"],
+    roundNext: "Next round",
+    parent: "Parent",
+    sep: ": ",
+    parentOpen: "picked from the frontier",
+    stage2: "Parent solves 3",
+    stage3: "Reflector makes a child",
+    stage3Sub: ["", "reads records and scores, rewrites the instructions", "reads records and scores, rewrites a skill"],
+    stage4: "Child solves the same 3",
+    gateNo: "Parent 1/3, child 1/3: no gain → dropped",
     gateYes: "Parent 1/3, child 2/3: better → accepted",
-    fullIdle: "Only a winning child is evaluated on all comparison examples",
-    fullBaseline: "Baseline solves all 5 comparison examples",
-    fullChild: "Child solves all 5 comparison examples → cand. 3",
+    runsNo: "Runs this round: parent 3 + child 3 = 6",
+    runsYes: "Runs this round: 6 + full evaluation 5 = 11",
+    stage5: "Full evaluation if accepted",
+    stage5Done: "→ joins as cand. 1",
     repeat: "Repeat within the budget, then return the best mean on the comparison set",
     solved: "solved",
     unsolved: "not solved",
     aria: [
       "Figure: the baseline and two candidates each solve all 15 examples, 45 agent runs in all.",
       "Figure: the training data split into 10 reflection examples and 5 comparison examples.",
-      "Figure: the baseline solved the 5 comparison examples, was scored, and entered the pool.",
-      "Figure: three candidates in the pool; candidates 1 and 2 stay on the Pareto frontier, and candidate 2 is picked as the parent.",
-      "Figure: three reflection examples taken as a batch; the parent solved 1 of 3.",
-      "Figure: the reflector rewrote the parent's instructions to make a child.",
-      "Figure: the child also solved only 1 of the same 3, did not beat the parent, and was dropped.",
-      "Figure: a child that solved 2 of 3 beat the parent, was evaluated on the 5 comparison examples, and joined as candidate 3.",
-      "Figure: candidate 3, with the best mean on the comparison set, is returned.",
+      "Figure: the baseline solved the 5 comparison examples, was scored, and entered the pool. On the right, a round's stages ① to ⑤ are listed.",
+      "Figure: round 1, stage ①. The pool holds only the baseline, so the baseline is the parent.",
+      "Figure: round 1, stage ②. Three reflection examples taken as a batch; the parent solved 1 of 3.",
+      "Figure: round 1, stage ③. The reflector rewrote the parent's instructions to make a child.",
+      "Figure: round 1, stage ④. The child also solved only 1 of the same 3, did not beat the parent, and was dropped. Six runs.",
+      "Figure: round 2. On three other examples, a child with a rewritten skill solved 2 of 3, beat the parent, and was accepted. In stage ⑤ it solved the 5 comparison examples and joined as candidate 1. Eleven runs.",
+      "Figure: the pool after a few rounds. Candidates 1 and 2, each best on some example, stay on the frontier; the baseline is dropped.",
+      "Figure: the next round, stage ①. Candidate 2 is picked from the frontier as the parent.",
+      "Figure: a child of candidate 2 joined as candidate 3, and candidate 2 dropped off the frontier. Candidate 3, with the best mean on the comparison set, is returned.",
     ],
   },
 };
@@ -173,9 +200,17 @@ function Tag({ children, tone }: { children: ReactNode; tone: "accent" | "muted"
   return <span className={`rounded px-1 text-[10px] font-medium leading-4 ${look}`}>{children}</span>;
 }
 
+/** The round the figure is following at step s: round 1 from picking its parent to its comparison, round 2 in the accept step. */
+function roundOf(s: number): 1 | 2 | null {
+  if (s >= at("parent") && s <= at("compare")) return 1;
+  if (s === at("accept")) return 2;
+  return null;
+}
+
 function DataPanel({ t, s }: { t: Text; s: number }) {
   const split = s >= at("split");
-  const batch = s >= at("minibatch") && s <= at("accept");
+  const round = roundOf(s);
+  const batch = round === 2 || (round === 1 && s >= at("minibatch")) ? ROUNDS[round].batch : [];
   const comparing = s === at("baseline") || s === at("accept");
   return (
     <div>
@@ -196,7 +231,7 @@ function DataPanel({ t, s }: { t: Text; s: number }) {
         <div className="flex flex-col gap-1">
           <div className="flex gap-1">
             {Array.from({ length: FEEDBACK }, (_, i) => (
-              <Square key={i} tone={split ? TONE.feedback : TONE.neutral} ring={batch && BATCH.includes(i)} />
+              <Square key={i} tone={split ? TONE.feedback : TONE.neutral} ring={batch.includes(i)} />
             ))}
           </div>
           <p className={`text-[10px] leading-tight text-muted-foreground sm:text-[10.5px] lg:text-xs ${FADE} ${split ? "opacity-100" : "opacity-0"}`}>
@@ -253,8 +288,11 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
   const ranked = s >= at("frontier");
   const front = paretoFrontier(pool);
   const best = Array.from({ length: COMPARISON }, (_, j) => Math.max(0, ...pool.map((c) => c.solves[j])));
-  const showBest = s === at("frontier") || s === at("accept");
+  const showBest = s === at("frontier");
   const top = s === at("best") ? pool.reduce((a, b) => (b.solves.reduce((x, y) => x + y) > a.solves.reduce((x, y) => x + y) ? b : a)) : null;
+  const parentKey: Key | null = roundOf(s) ? "baseline" : s === at("pick") ? "c2" : null;
+  const added: Key | null = s === at("baseline") ? "baseline" : s === at("accept") ? "c1" : s === at("best") ? "c3" : null;
+  const note = pool.length === 0 ? t.empty : s === at("frontier") || s === at("pick") ? t.later : s === at("best") ? t.muchLater : "";
   return (
     <div className="min-w-0">
       <p className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{t.pool}</p>
@@ -265,33 +303,29 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
           </span>
         ))}
       </div>
-      <p
-        className={`mt-1 text-[10px] text-muted-foreground ${FADE} ${
-          s === at("frontier") || pool.length === 0 ? "opacity-100" : "opacity-0"
-        }`}
-      >
-        {pool.length === 0 ? t.empty : t.later}
-      </p>
+      <p className={`mt-1 min-h-[1.25em] text-[10px] text-muted-foreground ${FADE} ${note ? "opacity-100" : "opacity-0"}`}>{note}</p>
       <ul className="mt-1 space-y-1">
         {POOL.map((c) => {
           const visible = c.from <= s;
           const inFront = ranked && front.has(c.key);
           const out = ranked && !front.has(c.key);
-          const parent = c.key === "c2" && s >= at("frontier") && s <= at("compare");
+          const parent = c.key === parentKey;
           return (
             <li
               key={c.key}
               aria-hidden={!visible}
               className={`rounded-md border px-2 py-1 ${FADE} ${
                 !visible ? "invisible -translate-y-1 opacity-0" : out ? "translate-y-0 opacity-45" : "translate-y-0 opacity-100"
-              } ${inFront ? "border-accent/70" : "border-border"} ${top?.key === c.key ? "bg-accent/10" : ""}`}
+              } ${parent || added === c.key ? "border-accent/70" : inFront ? "border-accent/40" : "border-border"} ${
+                top?.key === c.key || added === c.key ? "bg-accent/10" : ""
+              }`}
             >
               <span className="flex flex-wrap items-center gap-1">
                 <span className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{t.names[c.key]}</span>
                 {parent && <Tag tone="accent">{t.parentTag}</Tag>}
                 {inFront && !parent && top?.key !== c.key && <Tag tone="outline">{t.frontierTag}</Tag>}
                 {out && <Tag tone="muted">{t.outTag}</Tag>}
-                {c.key === "c3" && s === at("accept") && <Tag tone="accent">{t.newTag}</Tag>}
+                {added === c.key && <Tag tone="accent">{t.newTag}</Tag>}
                 {top?.key === c.key && <Tag tone="accent">{t.bestTag}</Tag>}
               </span>
               <span className="mt-1 flex items-center gap-1">
@@ -310,25 +344,51 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
   );
 }
 
-function Row({ label, active, children }: { label: ReactNode; active: boolean; children?: ReactNode }) {
+type StageState = "future" | "done" | "current";
+
+function Badge({ n, state }: { n: number; state: StageState }) {
+  const look =
+    state === "current"
+      ? "border-accent bg-accent text-accent-foreground"
+      : state === "done"
+        ? "border-foreground/60 text-foreground"
+        : "border-border text-muted-foreground";
   return (
-    <div className={`rounded-md border px-2 py-1 ${FADE} ${active ? "border-border opacity-100" : "border-dashed border-border opacity-35"}`}>
-      <span className="block text-[11px] font-medium leading-snug sm:text-xs lg:text-[13px]">{label}</span>
+    <span
+      aria-hidden
+      className={`mt-px inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold leading-none tabular-nums lg:h-[18px] lg:w-[18px] lg:text-[11px] ${look} ${FADE}`}
+    >
+      {n}
+    </span>
+  );
+}
+
+/** One numbered stage of a round; the current stage is highlighted, stages not yet reached are dimmed. */
+function Stage({ n, state, label, sub, tinted = false, children }: { n: number; state: StageState; label: ReactNode; sub?: ReactNode; tinted?: boolean; children?: ReactNode }) {
+  const look =
+    state === "current"
+      ? "border-accent/70 bg-accent/10"
+      : state === "done"
+        ? `border-border ${tinted ? "bg-muted" : ""}`
+        : "border-dashed border-border opacity-40";
+  return (
+    <div className={`rounded-md border px-2 py-1 ${look} ${FADE}`}>
+      <span className="flex items-start gap-1.5">
+        <Badge n={n} state={state} />
+        <span className="min-w-0">
+          <span className="block text-[11px] font-medium leading-snug sm:text-xs lg:text-[13px]">{label}</span>
+          {sub && <span className="block text-[10px] leading-snug text-muted-foreground sm:text-[10.5px] lg:text-xs">{sub}</span>}
+        </span>
+      </span>
       {children}
     </div>
   );
 }
 
-function Arrow({ active }: { active: boolean }) {
+function BatchResults({ batch, results }: { batch: number[]; results: number[] | null }) {
   return (
-    <span aria-hidden className={`mx-auto block h-3 w-px ${FADE} ${active ? "bg-muted-foreground" : "bg-border"}`} />
-  );
-}
-
-function BatchResults({ results }: { results: number[] | null }) {
-  return (
-    <span className="mt-1 flex items-center gap-1">
-      {BATCH.map((i, j) => (
+    <span className="mt-1 flex items-center gap-1 pl-[22px]">
+      {batch.map((i, j) => (
         <span key={i} className="flex items-center gap-0.5">
           <Square tone={TONE.feedback} small />
           <Mark solved={results ? results[j] === 1 : null} />
@@ -336,7 +396,7 @@ function BatchResults({ results }: { results: number[] | null }) {
       ))}
       {results && (
         <span className="ml-1 text-[10.5px] tabular-nums text-muted-foreground lg:text-xs">
-          {results.reduce((a, b) => a + b)}/{BATCH.length}
+          {results.reduce((a, b) => a + b)}/{batch.length}
         </span>
       )}
     </span>
@@ -344,56 +404,54 @@ function BatchResults({ results }: { results: number[] | null }) {
 }
 
 function RoundPanel({ t, s }: { t: Text; s: number }) {
-  const picked = s >= at("frontier");
-  const tried = s >= at("minibatch");
-  const reflected = s >= at("reflect");
-  const compared = s >= at("compare");
-  const accepted = s >= at("accept");
-  const rejected = s === at("compare");
-  const fullFor = s === at("baseline") ? "baseline" : accepted ? "child" : null;
-  const fullMarks = fullFor === "baseline" ? POOL[0].solves : fullFor === "child" ? POOL[3].solves : null;
+  const round = roundOf(s);
+  const choosing = s === at("frontier") || s === at("pick");
+  // How far the round has got (stages 1–5) and which stage the current paragraph describes.
+  const reached = round === 2 ? 5 : round === 1 ? s - at("parent") + 1 : choosing ? 1 : 0;
+  const current = round || choosing ? reached : 0;
+  const state = (n: number): StageState => (n === current ? "current" : n <= reached ? "done" : "future");
+  const data = ROUNDS[round ?? 1];
+  const shown = round ?? 1;
+  const accepted = round === 2;
+  const rejected = round === 1 && reached >= 4;
+  const title = round ? t.roundLabel[round] : choosing ? t.roundNext : t.roundIdle;
+  const parentName = round ? t.names.baseline : s === at("pick") ? t.names.c2 : choosing ? t.parentOpen : "";
   return (
     <div className="min-w-0">
-      <p className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{t.round}</p>
-      <div className="mt-1.5">
-        <Row label={t.parent} active={picked}>
-          <BatchResults results={tried ? PARENT_BATCH : null} />
-        </Row>
-        <Arrow active={reflected} />
-        <div
-          className={`rounded-md px-2 py-1 ${FADE} ${
-            s === at("reflect") ? "bg-accent/15" : reflected ? "bg-muted" : "bg-muted opacity-35"
-          }`}
-        >
-          <span className="block text-[11px] font-semibold sm:text-xs lg:text-[13px]">{t.reflector}</span>
-          <span className="block text-[10px] leading-snug text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.reflectorSub}</span>
-        </div>
-        <Arrow active={reflected} />
-        <div className={`${FADE} ${rejected ? "opacity-45" : ""}`}>
-          <Row label={accepted ? t.childAccepted : t.child} active={reflected}>
-            <BatchResults results={accepted ? CHILD_ACCEPTED : compared ? CHILD_REJECTED : null} />
-          </Row>
-        </div>
+      <p className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{title}</p>
+      <div className="mt-1.5 space-y-1">
+        <Stage n={1} state={state(1)} label={parentName ? `${t.parent}${t.sep}${parentName}` : t.parent} />
+        <Stage n={2} state={state(2)} label={t.stage2}>
+          <BatchResults batch={data.batch} results={round && reached >= 2 ? data.parent : null} />
+        </Stage>
+        <Stage n={3} state={state(3)} label={t.stage3} sub={round && reached >= 3 ? t.stage3Sub[shown] : undefined} tinted />
+        <Stage n={4} state={state(4)} label={t.stage4}>
+          <BatchResults batch={data.batch} results={round && reached >= 4 ? data.child : null} />
+          <p
+            className={`mt-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-snug sm:text-[11px] ${FADE} ${
+              accepted ? "bg-accent text-accent-foreground" : rejected ? "bg-muted text-foreground" : "hidden"
+            }`}
+          >
+            {accepted ? t.gateYes : t.gateNo}
+          </p>
+        </Stage>
+        <Stage n={5} state={rejected ? "future" : state(5)} label={t.stage5}>
+          <span className="mt-1 flex flex-wrap items-center gap-1 pl-[22px]">
+            {Array.from({ length: COMPARISON }, (_, j) => (
+              <Mark key={j} solved={accepted ? POOL[1].solves[j] === 1 : null} />
+            ))}
+            {accepted && <span className="ml-1 text-[10.5px] font-medium text-accent lg:text-xs">{t.stage5Done}</span>}
+          </span>
+        </Stage>
         <p
-          className={`mt-1.5 rounded-md px-2 py-1 text-[10.5px] font-medium leading-snug sm:text-[11px] ${FADE} ${
-            accepted ? "bg-accent text-accent-foreground" : compared ? "bg-muted text-foreground" : "text-muted-foreground opacity-35"
+          className={`text-[10.5px] tabular-nums leading-snug text-muted-foreground sm:text-[11px] ${FADE} ${
+            accepted || rejected ? "opacity-100" : "hidden"
           }`}
         >
-          {accepted ? t.gateYes : compared ? t.gateNo : t.gateIdle}
+          {accepted ? t.runsYes : t.runsNo}
         </p>
-        <div className="mt-1.5">
-          <Row label={fullFor === "baseline" ? t.fullBaseline : fullFor === "child" ? t.fullChild : t.fullIdle} active={fullFor !== null}>
-            <span className="mt-1 flex items-center gap-1">
-              {Array.from({ length: COMPARISON }, (_, j) => (
-                <Mark key={j} solved={fullMarks ? fullMarks[j] === 1 : null} />
-              ))}
-            </span>
-          </Row>
-        </div>
         <p
-          className={`mt-1.5 text-[10.5px] font-medium leading-snug sm:text-[11px] ${FADE} ${
-            s === at("best") ? "text-foreground opacity-100" : "opacity-0"
-          }`}
+          className={`text-[10.5px] font-medium leading-snug sm:text-[11px] ${FADE} ${s === at("best") ? "text-foreground opacity-100" : "hidden"}`}
         >
           {t.repeat}
         </p>
