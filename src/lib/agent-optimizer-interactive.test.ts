@@ -3,7 +3,7 @@ import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { GEPA_STEPS, GepaStep, GepaWalkthrough, paretoFrontier } from "@/components/GepaWalkthrough";
+import { ANIMATIONS, GEPA_STEPS, GepaFigure, GepaStep, GepaWalkthrough, paretoFrontier } from "@/components/GepaWalkthrough";
 import { AgentOptimizerBaselineFiles, baselineEntries } from "@/components/AgentOptimizerBaselineFiles";
 
 const LOCALES = ["ja", "en"] as const;
@@ -36,6 +36,24 @@ describe("GepaWalkthrough", () => {
     expect(html).toContain('data-gepa-step="split"');
     expect(html).toContain("本文");
     expect(html).toContain('role="img"');
+  });
+
+  it("flies sheets between elements the figure draws at that step, and reveals everything it hides", () => {
+    for (const [id, plan] of Object.entries(ANIMATIONS)) {
+      const step = GEPA_STEPS.indexOf(id as (typeof GEPA_STEPS)[number]);
+      const html = renderToStaticMarkup(createElement(GepaFigure, { lang: "ja", step }));
+      const revealed = new Set<string>();
+      for (const beat of plan?.beats ?? []) {
+        if (beat.kind === "fly") {
+          expect(beat.to, id).toHaveLength(beat.from.length);
+          for (const el of [...beat.from, ...beat.to]) expect(html, `${id}: ${el}`).toContain(`data-gepa-el="${el}"`);
+          revealed.add(beat.show);
+        } else if (beat.kind === "show") {
+          revealed.add(beat.key);
+        }
+      }
+      expect([...revealed].sort(), id).toEqual([...(plan?.hide ?? [])].sort());
+    }
   });
 });
 
