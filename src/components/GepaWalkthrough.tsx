@@ -57,6 +57,8 @@ const TEXT = {
     problemTotal: "エージェントの実行：15 件 × 3 = 45 回",
     problemNote: "候補が 1 つ増えるたびに 15 回増える。成績の悪い候補でも同じ",
     pool: "候補の集まり",
+    legendExample: "事例（申請 1 件）",
+    legendConfig: "設定（紫は書き換え後）",
     poolSub: "1 行が 1 つの設定",
     poolColumns: "比較用の 5 件",
     empty: "まだ空",
@@ -111,6 +113,8 @@ const TEXT = {
     problemTotal: "Agent runs: 15 examples × 3 = 45",
     problemNote: "Each new candidate adds 15 more, even a worse one",
     pool: "Candidate pool",
+    legendExample: "example (one report)",
+    legendConfig: "configuration (purple: rewritten)",
     poolSub: "One row per configuration",
     poolColumns: "5 comparison examples",
     empty: "empty",
@@ -158,13 +162,22 @@ const TEXT = {
 };
 type Text = (typeof TEXT)["ja"];
 
-const TONE = {
-  neutral: "bg-stone-300 dark:bg-stone-500",
-  feedback: "bg-[#d8bb83] dark:bg-[#c9aa6a]",
-  comparison: "bg-[#8eaed0] dark:bg-[#7f9fc2]",
-};
 const FADE = "transition-[opacity,transform,background-color,border-color,box-shadow] duration-500 motion-reduce:transition-none";
 const RING = "ring-2 ring-accent ring-offset-1 ring-offset-background";
+
+type DocTone = "neutral" | "feedback" | "comparison";
+const DOC_TONE: Record<DocTone, string> = {
+  neutral: "fill-stone-300 stroke-stone-400 dark:fill-stone-600 dark:stroke-stone-400",
+  feedback: "fill-[#e4cc98] stroke-[#a6874c] dark:fill-[#c9aa6a] dark:stroke-[#ead6a8]",
+  comparison: "fill-[#a9c3df] stroke-[#5b80a8] dark:fill-[#7f9fc2] dark:stroke-[#bcd0e6]",
+};
+const DOC_SIZE = {
+  lg: "h-[19px] w-[15px] lg:h-[22px] lg:w-[17px]",
+  md: "h-[15px] w-3 lg:h-[17px] lg:w-[13px]",
+  xs: "h-[10px] w-2",
+};
+/** Width of one column of results in the pool, so a comparison example and the marks below it line up. */
+const CELL = "flex w-3.5 shrink-0 justify-center lg:w-4";
 
 /** GEPA's candidate filter: best on at least one example, and not dominated by another candidate. */
 export function paretoFrontier(candidates: { key: string; solves: number[] }[]): Set<string> {
@@ -175,23 +188,69 @@ export function paretoFrontier(candidates: { key: string; solves: number[] }[]):
   return new Set(winners.filter((a) => !winners.some((b) => b !== a && dominates(b, a))).map((c) => c.key));
 }
 
-function Square({ tone, ring = false, small = false }: { tone: string; ring?: boolean; small?: boolean }) {
+/** One example (one expense report to review), drawn as a sheet of paper; comparison examples carry their number. */
+function ExampleIcon({ tone, label, ring = false, size = "lg" }: { tone: DocTone; label?: number; ring?: boolean; size?: keyof typeof DOC_SIZE }) {
   return (
-    <span
-      aria-hidden
-      className={`inline-block shrink-0 rounded-[3px] ${small ? "h-2.5 w-2.5 lg:h-3 lg:w-3" : "h-4 w-4 sm:h-[18px] sm:w-[18px] lg:h-5 lg:w-5"} ${tone} ${ring ? RING : ""} ${FADE}`}
-    />
+    <span aria-hidden className={`inline-flex shrink-0 rounded-[3px] ${ring ? RING : ""} ${FADE}`}>
+      <svg viewBox="0 0 14 18" className={`${DOC_SIZE[size]} ${DOC_TONE[tone]}`}>
+        <path d="M2.2.7h6.6l4.5 4.5v10.6a1.5 1.5 0 0 1-1.5 1.5H2.2a1.5 1.5 0 0 1-1.5-1.5V2.2A1.5 1.5 0 0 1 2.2.7z" strokeWidth="1" />
+        <path d="M8.8.7v4.5h4.5" fill="none" strokeWidth="1" />
+        {label !== undefined ? (
+          <text x="7" y="14.6" textAnchor="middle" fontSize="8.5" fontWeight="700" className="fill-[#1d3654] stroke-none dark:fill-[#0f1f33]">
+            {label}
+          </text>
+        ) : size !== "xs" ? (
+          <path d="M3.6 9h6.8M3.6 11.6h6.8M3.6 14.2h4.2" fill="none" strokeWidth="1.1" strokeLinecap="round" className="stroke-white/85 dark:stroke-black/35" />
+        ) : null}
+      </svg>
+    </span>
   );
 }
 
-function Mark({ solved, ring = false }: { solved: boolean | null; ring?: boolean }) {
-  const look =
-    solved === null
-      ? "border-dashed border-border"
-      : solved
-        ? "border-[#5f9672] bg-[#97bfa3] dark:border-[#86ad93] dark:bg-[#86ad93]"
-        : "border-muted-foreground/60";
-  return <span aria-hidden className={`inline-block h-3 w-3 shrink-0 rounded-full border lg:h-3.5 lg:w-3.5 ${look} ${ring ? RING : ""} ${FADE}`} />;
+/** The result of one example: a check when solved, a cross when not, a dashed circle before it is run. */
+function ResultIcon({ solved, ring = false }: { solved: boolean | null; ring?: boolean }) {
+  return (
+    <span aria-hidden className={`inline-flex shrink-0 rounded-full ${ring ? RING : ""} ${FADE}`}>
+      <svg viewBox="0 0 16 16" className="h-3.5 w-3.5 lg:h-4 lg:w-4">
+        {solved === null ? (
+          <circle cx="8" cy="8" r="6.6" fill="none" strokeWidth="1.2" strokeDasharray="2.2 2" className="stroke-muted-foreground/50" />
+        ) : solved ? (
+          <>
+            <circle cx="8" cy="8" r="7.2" className="fill-[#5f9a76] dark:fill-[#86ad93]" />
+            <path d="M4.7 8.4l2.2 2.2 4.4-4.7" fill="none" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="stroke-white dark:stroke-[#15241b]" />
+          </>
+        ) : (
+          <>
+            <circle cx="8" cy="8" r="6.6" fill="none" strokeWidth="1.2" className="stroke-muted-foreground/60" />
+            <path d="M5.9 5.9l4.2 4.2M10.1 5.9l-4.2 4.2" fill="none" strokeWidth="1.4" strokeLinecap="round" className="stroke-muted-foreground/80" />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+}
+
+/** A configuration (instructions, skills, tool descriptions), drawn as a panel of sliders: grey for the baseline, purple once rewritten. */
+function ConfigIcon({ rewritten }: { rewritten: boolean }) {
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4">
+      <rect x=".6" y=".6" width="14.8" height="14.8" rx="3.6" className={rewritten ? "fill-[#8a72b5] dark:fill-[#a996d4]" : "fill-stone-500 dark:fill-stone-400"} />
+      <path d="M3.6 4.9h8.8M3.6 8h8.8M3.6 11.1h8.8" fill="none" strokeWidth="1.1" strokeLinecap="round" className="stroke-white/70 dark:stroke-black/40" />
+      <circle cx="6" cy="4.9" r="1.7" className="fill-white dark:fill-[#1c1a18]" />
+      <circle cx="10.4" cy="8" r="1.7" className="fill-white dark:fill-[#1c1a18]" />
+      <circle cx="7.4" cy="11.1" r="1.7" className="fill-white dark:fill-[#1c1a18]" />
+    </svg>
+  );
+}
+
+/** The reflector, which rewrites one part of the parent's configuration. */
+function PenIcon() {
+  return (
+    <svg aria-hidden viewBox="0 0 16 16" className="h-3.5 w-3.5 shrink-0 lg:h-4 lg:w-4">
+      <path d="M11 1.9l3.1 3.1-7.9 7.9-3.9.9.9-3.9z" strokeWidth="1.3" strokeLinejoin="round" className="fill-accent/25 stroke-accent" />
+      <path d="M9.4 3.5l3.1 3.1" fill="none" strokeWidth="1.3" className="stroke-accent" />
+    </svg>
+  );
 }
 
 function Tag({ children, tone }: { children: ReactNode; tone: "accent" | "muted" | "outline" }) {
@@ -218,15 +277,24 @@ function DataPanel({ t, s }: { t: Text; s: number }) {
   const comparing = s === at("baseline") || s === at("accept");
   return (
     <div>
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="text-[11px] font-medium text-foreground sm:text-xs lg:text-[13px]">{split ? t.training : t.dataset}</p>
-        <span className="flex gap-3 text-[10px] text-muted-foreground lg:text-xs">
+        <span className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-muted-foreground lg:text-xs">
           <span className="inline-flex items-center gap-1">
-            <Mark solved />
+            <ExampleIcon tone="neutral" size="md" />
+            {t.legendExample}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <ConfigIcon rewritten={false} />
+            <ConfigIcon rewritten />
+            {t.legendConfig}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <ResultIcon solved />
             {t.solved}
           </span>
           <span className="inline-flex items-center gap-1">
-            <Mark solved={false} />
+            <ResultIcon solved={false} />
             {t.unsolved}
           </span>
         </span>
@@ -235,7 +303,7 @@ function DataPanel({ t, s }: { t: Text; s: number }) {
         <div className="flex flex-col gap-1">
           <div className="flex gap-1">
             {Array.from({ length: FEEDBACK }, (_, i) => (
-              <Square key={i} tone={split ? TONE.feedback : TONE.neutral} ring={batch.includes(i)} />
+              <ExampleIcon key={i} tone={split ? "feedback" : "neutral"} ring={batch.includes(i)} />
             ))}
           </div>
           <p className={`text-[10px] leading-tight text-muted-foreground sm:text-[10.5px] lg:text-xs ${FADE} ${split ? "opacity-100" : "opacity-0"}`}>
@@ -246,7 +314,7 @@ function DataPanel({ t, s }: { t: Text; s: number }) {
         <div className="flex flex-col gap-1">
           <div className="flex gap-1">
             {Array.from({ length: COMPARISON }, (_, i) => (
-              <Square key={i} tone={split ? TONE.comparison : TONE.neutral} ring={comparing} />
+              <ExampleIcon key={i} tone={split ? "comparison" : "neutral"} label={split ? i + 1 : undefined} ring={comparing} />
             ))}
           </div>
           <p className={`text-[10px] leading-tight text-muted-foreground sm:text-[10.5px] lg:text-xs ${FADE} ${split ? "opacity-100" : "opacity-0"}`}>
@@ -266,15 +334,19 @@ function ProblemView({ t, s }: { t: Text; s: number }) {
       <ul className="mt-2 space-y-1.5">
         {(["baseline", "c1", "c2"] as Key[]).map((key, row) => (
           <li key={key} className="flex items-center gap-2">
-            <span className="w-[4.5rem] shrink-0 text-[11px] sm:text-xs">{t.names[key]}</span>
+            <span className="flex w-[5.25rem] shrink-0 items-center gap-1 text-[11px] sm:text-xs">
+              <ConfigIcon rewritten={key !== "baseline"} />
+              {t.names[key]}
+            </span>
             <span className="flex gap-[2px]">
               {Array.from({ length: FEEDBACK + COMPARISON }, (_, i) => (
                 <span
                   key={i}
-                  aria-hidden
-                  className={`inline-block h-2.5 w-[7px] rounded-[2px] ${TONE.neutral} ${FADE} ${shown ? "opacity-100" : "opacity-0"}`}
+                  className={`inline-flex ${FADE} ${shown ? "opacity-100" : "opacity-0"}`}
                   style={{ transitionDelay: shown ? `${row * 180 + i * 12}ms` : "0ms" }}
-                />
+                >
+                  <ExampleIcon tone="neutral" size="xs" />
+                </span>
               ))}
             </span>
             <span className="text-[10.5px] tabular-nums text-muted-foreground lg:text-xs">{t.runs}</span>
@@ -303,8 +375,8 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
       <p className="text-[10px] leading-snug text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.poolSub}</p>
       <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 pl-2">
         {Array.from({ length: COMPARISON }, (_, j) => (
-          <span key={j} className="flex w-3 flex-col items-center lg:w-3.5">
-            <Square tone={TONE.comparison} small />
+          <span key={j} className={CELL}>
+            <ExampleIcon tone="comparison" label={j + 1} size="md" />
           </span>
         ))}
         <span className="ml-1 whitespace-nowrap text-[10px] leading-tight text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.poolColumns}</span>
@@ -327,6 +399,7 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
               }`}
             >
               <span className="flex flex-wrap items-center gap-1">
+                <ConfigIcon rewritten={c.key !== "baseline"} />
                 <span className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{t.names[c.key]}</span>
                 {parent && <Tag tone="accent">{t.parentTag}</Tag>}
                 {inFront && !parent && top?.key !== c.key && <Tag tone="outline">{t.frontierTag}</Tag>}
@@ -336,7 +409,9 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
               </span>
               <span className="mt-1 flex items-center gap-1">
                 {c.solves.map((v, j) => (
-                  <Mark key={j} solved={v === 1} ring={showBest && best[j] > 0 && v === best[j]} />
+                  <span key={j} className={CELL}>
+                    <ResultIcon solved={v === 1} ring={showBest && best[j] > 0 && v === best[j]} />
+                  </span>
                 ))}
                 <span className="ml-1 text-[10.5px] tabular-nums text-muted-foreground lg:text-xs">
                   {c.solves.reduce((a, b) => a + b)}/{COMPARISON}
@@ -370,7 +445,23 @@ function Badge({ n, state }: { n: number; state: StageState }) {
 }
 
 /** One numbered stage of a round; the current stage is highlighted, stages not yet reached are dimmed. */
-function Stage({ n, state, label, sub, tinted = false, children }: { n: number; state: StageState; label: ReactNode; sub?: ReactNode; tinted?: boolean; children?: ReactNode }) {
+function Stage({
+  n,
+  state,
+  label,
+  icon,
+  sub,
+  tinted = false,
+  children,
+}: {
+  n: number;
+  state: StageState;
+  label: ReactNode;
+  icon?: ReactNode;
+  sub?: ReactNode;
+  tinted?: boolean;
+  children?: ReactNode;
+}) {
   const look =
     state === "current"
       ? "border-accent/70 bg-accent/10"
@@ -381,9 +472,10 @@ function Stage({ n, state, label, sub, tinted = false, children }: { n: number; 
     <div className={`rounded-md border px-2 py-1 ${look} ${FADE}`}>
       <span className="flex items-start gap-1.5">
         <Badge n={n} state={state} />
+        {icon && <span className="mt-px inline-flex">{icon}</span>}
         <span className="min-w-0">
           <span className="block text-[11px] font-medium leading-snug sm:text-xs lg:text-[13px]">{label}</span>
-          {sub && <span className="block text-[10px] leading-snug text-muted-foreground sm:text-[10.5px] lg:text-xs">{sub}</span>}
+          {sub && <span className="hidden text-[10px] leading-snug text-muted-foreground sm:block sm:text-[10.5px] lg:text-xs">{sub}</span>}
         </span>
       </span>
       {children}
@@ -393,15 +485,15 @@ function Stage({ n, state, label, sub, tinted = false, children }: { n: number; 
 
 function BatchResults({ batch, results }: { batch: number[]; results: number[] | null }) {
   return (
-    <span className="mt-1 flex items-center gap-1 pl-[22px]">
+    <span className="mt-1 flex items-center gap-1.5 pl-[22px]">
       {batch.map((i, j) => (
         <span key={i} className="flex items-center gap-0.5">
-          <Square tone={TONE.feedback} small />
-          <Mark solved={results ? results[j] === 1 : null} />
+          <ExampleIcon tone="feedback" size="md" />
+          <ResultIcon solved={results ? results[j] === 1 : null} />
         </span>
       ))}
       {results && (
-        <span className="ml-1 text-[10.5px] tabular-nums text-muted-foreground lg:text-xs">
+        <span className="ml-0.5 text-[10.5px] tabular-nums text-muted-foreground lg:text-xs">
           {results.reduce((a, b) => a + b)}/{batch.length}
         </span>
       )}
@@ -422,16 +514,17 @@ function RoundPanel({ t, s }: { t: Text; s: number }) {
   const rejected = round === 1 && reached >= 4;
   const title = round ? t.roundLabel[round] : choosing ? t.roundNext : t.roundIdle;
   const parentName = round ? t.names.baseline : s === at("pick") ? t.names.c2 : choosing ? t.parentOpen : "";
+  const parentIcon = round ? <ConfigIcon rewritten={false} /> : s === at("pick") ? <ConfigIcon rewritten /> : undefined;
   return (
     <div className="min-w-0">
       <p className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{title}</p>
       <div className="mt-1.5 space-y-1">
-        <Stage n={1} state={state(1)} label={parentName ? `${t.parent}${t.sep}${parentName}` : t.parent} />
+        <Stage n={1} state={state(1)} icon={parentIcon} label={parentName ? `${t.parent}${t.sep}${parentName}` : t.parent} />
         <Stage n={2} state={state(2)} label={t.stage2}>
           <BatchResults batch={data.batch} results={round && reached >= 2 ? data.parent : null} />
         </Stage>
-        <Stage n={3} state={state(3)} label={t.stage3} sub={round && reached >= 3 ? t.stage3Sub[shown] : undefined} tinted />
-        <Stage n={4} state={state(4)} label={t.stage4}>
+        <Stage n={3} state={state(3)} icon={<PenIcon />} label={t.stage3} sub={round && reached >= 3 ? t.stage3Sub[shown] : undefined} tinted />
+        <Stage n={4} state={state(4)} icon={<ConfigIcon rewritten />} label={t.stage4}>
           <BatchResults batch={data.batch} results={round && reached >= 4 ? data.child : null} />
           <p
             className={`mt-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium leading-snug sm:text-[11px] ${FADE} ${
@@ -444,7 +537,7 @@ function RoundPanel({ t, s }: { t: Text; s: number }) {
         <Stage n={5} state={rejected ? "future" : state(5)} label={t.stage5}>
           <span className="mt-1 flex flex-wrap items-center gap-1 pl-[22px]">
             {Array.from({ length: COMPARISON }, (_, j) => (
-              <Mark key={j} solved={accepted ? POOL[1].solves[j] === 1 : null} />
+              <ResultIcon key={j} solved={accepted ? POOL[1].solves[j] === 1 : null} />
             ))}
             {accepted && <span className="ml-1 text-[10.5px] font-medium text-accent lg:text-xs">{t.stage5Done}</span>}
           </span>
