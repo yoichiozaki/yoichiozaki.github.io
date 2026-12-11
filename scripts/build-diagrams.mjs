@@ -8,6 +8,7 @@
  *            --force    (also rebuild diagrams whose inputs have not changed)
  *
  * Sources   diagrams/<slug>/<name>.<ja|en>.json      Archify JSON-IR (see diagrams/README.md)
+ *           diagrams/<slug>/icons.json               optional: the site icon of each node (scripts/diagram-icons.mjs)
  * Outputs   public/diagrams/<slug>/<name>.<locale>.html        full interactive viewer
  *           public/diagrams/<slug>/<name>.<locale>.embed.html  script-free figure shown in the article
  *           public/diagrams/_archify/                          shared fonts/CSS/JS + license notices
@@ -27,6 +28,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { applyDiagramIcons, mappingKey, mappingProblems } from "./diagram-icons.mjs";
 import { preferJapaneseFonts } from "./japanese-fonts.mjs";
 import { JAPANESE_RANGES, japaneseLabelProblems } from "./japanese-labels.mjs";
 
@@ -39,6 +41,7 @@ const BUILD_DIR = path.join(root, ".archify-build");
 
 const LOCALES = ["ja", "en"];
 const SOURCE_FILE = /^([a-z0-9][a-z0-9-]*)\.(ja|en)\.json$/;
+const ICONS_FILE = "icons.json";
 const NATIVE_TYPES = new Set([
   "architecture", "workflow", "sequence", "dataflow", "lifecycle",
   "erd", "class", "tree", "timeline", "waterfall",
@@ -79,6 +82,7 @@ function listSources(filterSlug, filterName) {
     if (slug === "locales" || !fs.statSync(dir).isDirectory()) continue;
     if (filterSlug && slug !== filterSlug) continue;
     for (const file of fs.readdirSync(dir).sort()) {
+      if (file === ICONS_FILE) continue;
       const match = SOURCE_FILE.exec(file);
       if (!match) {
         console.warn(`warn  diagrams/${slug}/${file}: ignored (expected <name>.<ja|en>.json)`);
@@ -93,6 +97,17 @@ function listSources(filterSlug, filterName) {
 
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
+}
+
+const iconMaps = new Map();
+
+/** The node icons of one diagram from diagrams/<slug>/icons.json, or undefined. */
+function iconsFor(source) {
+  if (!iconMaps.has(source.slug)) {
+    const file = path.join(SOURCE_DIR, source.slug, ICONS_FILE);
+    iconMaps.set(source.slug, fs.existsSync(file) ? readJson(file) : {});
+  }
+  return iconMaps.get(source.slug)[source.name];
 }
 
 function rel(file) {
@@ -126,8 +141,10 @@ function buildStamp() {
   });
 }
 
-function inputKey(candidate, stamp) {
-  return createHash("sha256").update(stamp).update(JSON.stringify(candidate)).digest("hex").slice(0, 16);
+function inputKey(candidate, stamp, icons) {
+  const hash = createHash("sha256").update(stamp).update(JSON.stringify(candidate));
+  if (icons) hash.update(mappingKey(icons));
+  return hash.digest("hex").slice(0, 16);
 }
 
 function publishedHash(source) {
@@ -284,8 +301,9 @@ function viewerFonts(fontsFile) {
   </script>`;
 }
 
-function publish(source, verifiedHtml) {
+function publish(source, verifiedHtml, icons) {
   verifiedHtml = preferJapaneseFonts(verifiedHtml);
+  if (icons) verifiedHtml = applyDiagramIcons(verifiedHtml, icons);
   const { fonts, css, js, i18n, notices } = findBlocks(verifiedHtml);
   const fontsFile = writeShared("fonts", "css", fonts.body);
   const cssFile = writeShared("archify", "css", css.body);
@@ -375,13 +393,16 @@ function fitNote(width) {
 
 async function buildOne(source, { jaCatalog, stamp, previous, force }) {
   const id = `${source.slug}/${source.name}.${source.locale}`;
-  let candidate;
+  let candidate, icons;
   try {
     candidate = prepareCandidate(source, jaCatalog);
+    icons = iconsFor(source);
+    const problems = icons ? mappingProblems(icons, candidate) : [];
+    if (problems.length) throw new Error(problems.join("; "));
   } catch (error) {
     return { source, ok: false, lines: [`${rel(source.file)}: ${error.message}`] };
   }
-  const input = inputKey(candidate, stamp);
+  const input = inputKey(candidate, stamp, icons);
   if (!force && previous?.input === input && previous.hash === publishedHash(source)) {
     return { source, ok: true, skipped: true, lines: [], entry: previous };
   }
@@ -416,7 +437,7 @@ async function buildOne(source, { jaCatalog, stamp, previous, force }) {
 
   let published;
   try {
-    published = publish(source, fs.readFileSync(path.join(workDir, candidate.meta.output), "utf8"));
+    published = publish(source, fs.readFileSync(path.join(workDir, candidate.meta.output), "utf8"), icons);
   } catch (error) {
     return { source, ok: false, lines: [`FAIL  ${id}: ${error.message}`] };
   }

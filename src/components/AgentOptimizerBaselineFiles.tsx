@@ -1,4 +1,5 @@
 import rawBaseline from "@/data/agent-optimizer-anatomy-baseline-files.json";
+import type { DiagramIconName } from "./DiagramIcon";
 import { AgentOptimizerFileViewer, type FileViewerLabels, type ViewerEntry } from "./AgentOptimizerFileViewer";
 
 /**
@@ -43,19 +44,21 @@ function file(path: string): BaselineFile {
   return found;
 }
 
+/* What each file is, with the icons the article's other figures use; anything else is a plain file. */
+const ICONS: Record<string, DiagramIconName> = {
+  "instructions.md": "instructions",
+  "SKILL.md": "skill",
+  "tools.json": "tool",
+};
+
 /** The tree the viewer shows, with each file's summary and note. Exported for tests. */
 export function baselineEntries(lang: Lang): ViewerEntry[] {
   const ja = lang === "ja";
   const n = (value: number | undefined) => new Intl.NumberFormat(ja ? "ja-JP" : "en-US").format(value ?? 0);
-  const entry = (path: string, depth: number, meta: string, note: string | null = null): ViewerEntry => ({
-    kind: "file",
-    path,
-    name: path.split("/").pop() ?? path,
-    depth,
-    meta,
-    note,
-    content: file(path).content,
-  });
+  const entry = (path: string, depth: number, meta: string, note: string | null = null): ViewerEntry => {
+    const name = path.split("/").pop() ?? path;
+    return { kind: "file", path, name, depth, meta, note, content: file(path).content, icon: ICONS[name] ?? "file" };
+  };
   const instructions = file("instructions.md");
   const tools = file("tools.json");
   const skill = (name: string) => {

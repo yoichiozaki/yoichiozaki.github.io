@@ -12,4 +12,5 @@ Full guide: `diagrams/README.md`. Read the archify skill (`~/.agents/skills/arch
 - If the build stops because Archify draws Japanese labels with ー, ・ or full-width signs smaller than others, run `node scripts/japanese-labels.mjs` (needed again after every Archify update).
 - Keep the `viewBox` width at about 700px or less (the article column is 720px; wider figures break out up to 1040px and shrink beyond that).
 - Rename legend entries to what each color means in the figure (`meta.legend.entries.<type>.label`) or hide the legend; the defaults are generic, and workflow defaults are agent-centric.
+- To show what each box is, give every node an icon in `diagrams/<slug>/icons.json` (names from `src/data/diagram-icons.json`; see "Node icons" in `diagrams/README.md`). Update it when you add, remove or rename a node.
 - Never edit the generated `public/diagrams/**` or `src/data/archify-diagrams/**` by hand.

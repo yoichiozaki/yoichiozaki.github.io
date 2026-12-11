@@ -16,6 +16,7 @@ import { ArchifyDiagram } from "@/components/ArchifyDiagram";
 import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
 import { AgentOptimizerEvolution } from "@/components/AgentOptimizerEvolution";
 import { AgentOptimizerBaselineFiles } from "@/components/AgentOptimizerBaselineFiles";
+import { AgentOptimizerIconLegend } from "@/components/AgentOptimizerIconLegend";
 import { GepaStep, GepaWalkthrough } from "@/components/GepaWalkthrough";
 import { ProseTable } from "@/components/ProseTable";
 import { remarkMermaid } from "@/lib/remark-mermaid";
@@ -236,6 +237,7 @@ function getMdxComponents(locale: string) {
     AgentOptimizerChart: ({ name }: { name: string }) => <AgentOptimizerChart name={name} locale={locale} />,
     AgentOptimizerEvolution: () => <AgentOptimizerEvolution locale={locale} />,
     AgentOptimizerBaselineFiles: () => <AgentOptimizerBaselineFiles locale={locale} />,
+    AgentOptimizerIconLegend: () => <AgentOptimizerIconLegend locale={locale} />,
     GepaWalkthrough: ({ children }: { children: ReactNode }) => <GepaWalkthrough locale={locale}>{children}</GepaWalkthrough>,
     GepaStep,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,

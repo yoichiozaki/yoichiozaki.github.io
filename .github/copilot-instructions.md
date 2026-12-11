@@ -142,6 +142,7 @@ tags: ["Tag1", "Tag2"]
 - **Build**: `node scripts/build-diagrams.mjs {slug}` runs `archify finalize` (validation + real-browser check) and writes `public/diagrams/{slug}/` (script-free `.embed.html` + interactive viewer `.html`), shared runtime in `public/diagrams/_archify/`, metadata in `src/data/archify-diagrams/{slug}.json` — all generated; commit them, never edit by hand. Diagrams whose inputs are unchanged are skipped (`--force` rebuilds them)
 - **Japanese labels**: the build refuses an Archify that draws labels with ー, ・ or full-width signs smaller than others; `node scripts/japanese-labels.mjs` patches the installation (rerun after every Archify update)
 - **Review**: `node scripts/preview-diagrams.mjs {slug}` screenshots the article figure (light/dark) into `.archify-build/preview/`
+- **Icons**: `diagrams/{slug}/icons.json` gives every box an icon from `src/data/diagram-icons.json`, which the build puts in place of Archify's corner symbol; React figures draw the same icons with `src/components/DiagramIcon.tsx`
 - **Component**: `src/components/ArchifyDiagram.tsx` (server, reads metadata) + `ArchifyDiagramFrame.tsx` (client: theme sync, wide figures break out of the column, interactive viewer in a `<dialog>`); UI strings in `messages/*.json` (`archifyDiagram`)
 - `src/lib/archify-diagrams.test.ts` checks that every tag resolves to a built diagram and that both languages match
 

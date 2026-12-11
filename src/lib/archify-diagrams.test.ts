@@ -55,7 +55,7 @@ describe("Archify diagrams in blog posts", () => {
   it("publishes exactly what the metadata describes", () => {
     const sourceDir = resolve(root, "diagrams");
     for (const slug of readdirSync(sourceDir).filter((d) => d !== "locales" && !d.includes("."))) {
-      for (const file of readdirSync(resolve(sourceDir, slug))) {
+      for (const file of readdirSync(resolve(sourceDir, slug)).filter((f) => f !== "icons.json")) {
         const [, name, locale] = /^(.+)\.(ja|en)\.json$/.exec(file) ?? [];
         expect(manifest(slug)[name]?.[locale], `diagrams/${slug}/${file}: not built`).toBeDefined();
       }
@@ -74,6 +74,34 @@ describe("Archify diagrams in blog posts", () => {
             for (const asset of html.toString("utf8").matchAll(/\.\.\/_archify\/([\w.-]+)/g)) {
               expect(existsSync(resolve(root, "public", "diagrams", "_archify", asset[1])), asset[1]).toBe(true);
             }
+          }
+        }
+      }
+    }
+  });
+
+  it("gives every box the icon diagrams/<slug>/icons.json names, in both languages", () => {
+    const icons = JSON.parse(readFileSync(resolve(root, "src", "data", "diagram-icons.json"), "utf8")).icons;
+    const sourceDir = resolve(root, "diagrams");
+    for (const slug of readdirSync(sourceDir).filter((d) => existsSync(resolve(sourceDir, d, "icons.json")))) {
+      const mapping: Record<string, Record<string, string>> = JSON.parse(readFileSync(resolve(sourceDir, slug, "icons.json"), "utf8"));
+      for (const [name, nodes] of Object.entries(mapping)) {
+        for (const locale of locales) {
+          const where = `${slug}/${name}.${locale}`;
+          const doc = JSON.parse(readFileSync(resolve(sourceDir, slug, `${name}.${locale}.json`), "utf8"));
+          const ids = (doc.components ?? doc.nodes ?? doc.participants ?? doc.states ?? [])
+            .filter((n: { icon?: string }) => n.icon !== "none")
+            .map((n: { id: string }) => n.id);
+          expect(Object.keys(nodes).sort(), `${where}: icons.json must name every node`).toEqual([...ids].sort());
+          const html = readFileSync(published(slug, name, locale, "embed"), "utf8");
+          for (const [id, icon] of Object.entries(nodes)) {
+            expect(icons[icon], `${where}: unknown icon "${icon}"`).toBeDefined();
+            const start = html.indexOf(`<g id="node-${id}" `);
+            const next = html.indexOf('<g id="node-', start + 1);
+            const node = html.slice(start, next < 0 ? undefined : next);
+            expect(node, `${where}: ${id} should show ${icon}; rebuild with node scripts/build-diagrams.mjs ${slug}`).toContain(
+              `data-site-icon="${icon}"`,
+            );
           }
         }
       }

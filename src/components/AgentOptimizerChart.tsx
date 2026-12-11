@@ -1,5 +1,6 @@
 import { Fragment, type ReactNode } from "react";
 import rawFigures from "@/data/agent-optimizer-anatomy-figures.json";
+import { DiagramIcon, type DiagramIconName } from "./DiagramIcon";
 
 /**
  * Charts for the agent-optimizer-anatomy post, drawn with plain HTML/SVG and Tailwind.
@@ -151,7 +152,72 @@ const FILL = {
 
 /* ── Frame, legend, and track parts ─────────────────────── */
 
-type LegendItem = { label: string; swatch: ReactNode };
+type LegendItem = { label: string; swatch: ReactNode; icon?: DiagramIconName };
+
+/**
+ * A label with the icon for what it names in front of it (the meanings are in AgentOptimizerIconLegend),
+ * drawn in the label's colour. The text keeps its baseline, so the label still lines up with text beside it.
+ */
+function Labelled({
+  icon,
+  small = false,
+  className = "",
+  children,
+}: {
+  icon?: DiagramIconName;
+  small?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  if (!icon) return children;
+  return (
+    <span className={`inline-flex items-baseline ${small ? "gap-1" : "gap-1.5"} ${className}`}>
+      <DiagramIcon name={icon} className={`self-center ${small ? "h-3 w-3" : "h-3.5 w-3.5"}`} />
+      <span>{children}</span>
+    </span>
+  );
+}
+
+/** The icon in front of a small heading that may wrap; it stays on the first line. */
+function HeadingIcon({ icon }: { icon: DiagramIconName }) {
+  return <DiagramIcon name={icon} className="mt-0.5 h-3 w-3" />;
+}
+
+/**
+ * A label with an icon in front, for the SVG charts. It is HTML in a foreignObject, so the icon sits
+ * just before the text however wide the text is. `y` is the label's vertical centre.
+ */
+function SvgLabel({
+  icon,
+  x,
+  y,
+  width,
+  align,
+  className,
+  children,
+}: {
+  icon: DiagramIconName;
+  x: number;
+  y: number;
+  width: number;
+  align: "middle" | "end";
+  className: string;
+  children: ReactNode;
+}) {
+  const height = 16;
+  return (
+    <foreignObject x={align === "end" ? x - width : x - width / 2} y={y - height / 2} width={width} height={height}>
+      <div
+        className={`flex h-full items-center gap-1 whitespace-nowrap text-[11px] leading-none ${
+          align === "end" ? "justify-end" : "justify-center"
+        } ${className}`}
+      >
+        <DiagramIcon name={icon} className="h-3 w-3" />
+        <span>{children}</span>
+      </div>
+    </foreignObject>
+  );
+}
 
 function Figure({
   caption,
@@ -172,7 +238,9 @@ function Figure({
             {legend.map((item) => (
               <li key={item.label} className="inline-flex items-center gap-1.5">
                 {item.swatch}
-                {item.label}
+                <Labelled icon={item.icon} small>
+                  {item.label}
+                </Labelled>
               </li>
             ))}
           </ul>
@@ -244,11 +312,24 @@ function Rows({ children, wide = false }: { children: ReactNode; wide?: boolean 
   );
 }
 
-function Row({ label, sub, children }: { label: ReactNode; sub?: ReactNode; children: ReactNode }) {
+function Row({
+  label,
+  sub,
+  icon,
+  children,
+}: {
+  label: ReactNode;
+  sub?: ReactNode;
+  icon?: DiagramIconName;
+  children: ReactNode;
+}) {
   return (
     <div className="space-y-1.5 sm:contents sm:space-y-0">
       <div className="text-sm leading-snug text-foreground">
-        {label}
+        {/* The icon may push a label a few pixels past its column; it stays on one line in the column gap. */}
+        <Labelled icon={icon} className="sm:whitespace-nowrap">
+          {label}
+        </Labelled>
         {sub && <span className="block text-xs leading-snug text-muted-foreground">{sub}</span>}
       </div>
       {children}
@@ -272,8 +353,14 @@ function AxisRow({ inset, ...props }: { ticks: number[]; max: number; min?: numb
   );
 }
 
-function GroupHeading({ children }: { children: ReactNode }) {
-  return <p className="pt-1 text-xs font-medium text-muted-foreground sm:col-span-2">{children}</p>;
+function GroupHeading({ icon, children }: { icon?: DiagramIconName; children: ReactNode }) {
+  if (!icon) return <p className="pt-1 text-xs font-medium text-muted-foreground sm:col-span-2">{children}</p>;
+  return (
+    <p className="flex items-start gap-1 pt-1 text-xs font-medium text-muted-foreground sm:col-span-2">
+      <HeadingIcon icon={icon} />
+      <span>{children}</span>
+    </p>
+  );
 }
 
 type Segment = { key: string; value: number; color: string; text: string; tip: string };
@@ -413,12 +500,12 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
           : `${name}'s ${num(lang, Math.floor(endMin))} minutes: API states and the agent's requests`
       }
       legend={[
-        { label: ja ? "API：評価中" : "API: evaluating", swatch: square("bg-[#8eaed0]/30 dark:bg-[#7f9fc2]/30") },
-        { label: ja ? "API：生成中" : "API: generating", swatch: square("bg-stone-400/20") },
-        { label: ja ? "全件評価" : "Full evaluation", swatch: square(FILL.blue) },
-        { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", swatch: square(FILL.sage) },
-        { label: ja ? "子が解いた 3 件（不採用）" : "Child, 3 rows (rejected)", swatch: square(FILL.stone) },
-        { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
+        { label: ja ? "API：評価中" : "API: evaluating", icon: "api", swatch: square("bg-[#8eaed0]/30 dark:bg-[#7f9fc2]/30") },
+        { label: ja ? "API：生成中" : "API: generating", icon: "api", swatch: square("bg-stone-400/20") },
+        { label: ja ? "全件評価" : "Full evaluation", icon: "config", swatch: square(FILL.blue) },
+        { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", icon: "config", swatch: square(FILL.sage) },
+        { label: ja ? "子が解いた 3 件（不採用）" : "Child, 3 rows (rejected)", icon: "config", swatch: square(FILL.stone) },
+        { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", icon: "config", swatch: square(FILL.coral) },
       ]}
       note={
         ja
@@ -470,9 +557,9 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
             { y: lane.parent, text: ja ? "screening：親" : "Screening: parent" },
             { y: lane.child, text: ja ? "screening：子" : "Screening: child" },
           ].map((row) => (
-            <text key={row.text} x={X0 - 8} y={row.y + BAR / 2 + 4} textAnchor="end" fontSize={11} className="fill-foreground">
+            <SvgLabel key={row.text} icon="agent" x={X0 - 8} y={row.y + BAR / 2} width={X0 - 8} align="end" className="text-foreground">
               {row.text}
-            </text>
+            </SvgLabel>
           ))}
           <text x={X0 - 8} y={lane.child + BAR + 15} textAnchor="end" fontSize={10} className="fill-muted-foreground">
             {ja ? "ラウンド" : "Round"}
@@ -634,10 +721,13 @@ function SplitCoverage({ lang, coverage, trainSize }: { lang: Lang; coverage: Co
   const positions = Array.from({ length: trainSize }, (_, i) => i + 1);
   return (
     <div>
-      <p className="mb-2 text-xs font-medium text-muted-foreground">
-        {ja
-          ? `Run A：各候補の上の段が訓練用（${trainSize} 件）、下の段が検証用（${coverage.size} 件）`
-          : `Run A: for each candidate, the upper track is the training set (${trainSize} rows) and the lower track the validation set (${coverage.size} rows)`}
+      <p className="mb-2 flex items-start gap-1 text-xs font-medium text-muted-foreground">
+        <HeadingIcon icon="optimizer" />
+        <span>
+          {ja
+            ? `Run A：各候補の上の段が訓練用（${trainSize} 件）、下の段が検証用（${coverage.size} 件）`
+            : `Run A: for each candidate, the upper track is the training set (${trainSize} rows) and the lower track the validation set (${coverage.size} rows)`}
+        </span>
       </p>
       <div className="overflow-x-auto pb-1">
         <div className="min-w-[30rem] space-y-3 sm:min-w-[36rem]">
@@ -650,7 +740,7 @@ function SplitCoverage({ lang, coverage, trainSize }: { lang: Lang; coverage: Co
             return (
               <div key={candidate.candidate} className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-2">
                 <div className="row-span-3 self-center text-sm leading-tight text-foreground">
-                  {coverageLabel(lang, candidate.candidate)}
+                  <Labelled icon="config">{coverageLabel(lang, candidate.candidate)}</Labelled>
                   <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
                     {candidate.round === null
                       ? ja
@@ -713,10 +803,13 @@ function SameSetCoverage({ lang, coverage }: { lang: Lang; coverage: Coverage })
   const positions = Array.from({ length: coverage.size }, (_, i) => i + 1);
   return (
     <div>
-      <p className="mb-2 text-xs font-medium text-muted-foreground">
-        {ja
-          ? `Run B：screening も全件評価も訓練用の ${coverage.size} 件`
-          : `Run B: screening and full evaluation both on the ${coverage.size} training rows`}
+      <p className="mb-2 flex items-start gap-1 text-xs font-medium text-muted-foreground">
+        <HeadingIcon icon="optimizer" />
+        <span>
+          {ja
+            ? `Run B：screening も全件評価も訓練用の ${coverage.size} 件`
+            : `Run B: screening and full evaluation both on the ${coverage.size} training rows`}
+        </span>
       </p>
       <div className="overflow-x-auto pb-1">
         <div className="min-w-[30rem] space-y-2 sm:min-w-[36rem]">
@@ -727,7 +820,7 @@ function SameSetCoverage({ lang, coverage }: { lang: Lang; coverage: Coverage })
           {coverage.candidates.map((candidate) => (
             <div key={candidate.candidate} className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-center gap-x-2">
               <div className="text-sm leading-tight text-foreground">
-                {coverageLabel(lang, candidate.candidate)}
+                <Labelled icon="config">{coverageLabel(lang, candidate.candidate)}</Labelled>
                 {candidate.round !== null && (
                   <span className="mt-0.5 block text-[11px] leading-snug text-muted-foreground">
                     {ja ? `ラウンド ${candidate.round} で受理` : `accepted in round ${candidate.round}`}
@@ -765,10 +858,11 @@ function RowCoverage({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "全件評価で解かれた事例と、screening で解いた事例の番号" : "Rows solved in each full evaluation, and the positions solved in screening"}
       legend={[
-        { label: ja ? "screening で解いた事例" : "Solved in screening", swatch: square(FILL.coral) },
-        { label: ja ? "全件評価で解いた事例" : "Solved in the full evaluation", swatch: square(FILL.blue) },
+        { label: ja ? "screening で解いた事例" : "Solved in screening", icon: "example", swatch: square(FILL.coral) },
+        { label: ja ? "全件評価で解いた事例" : "Solved in the full evaluation", icon: "example", swatch: square(FILL.blue) },
         {
           label: ja ? "全件評価で解かれなかった事例" : "Not solved in the full evaluation",
+          icon: "example",
           swatch: <span aria-hidden className="inline-block h-3 w-3 shrink-0 rounded-[3px] border border-dashed border-stone-400" />,
         },
         {
@@ -815,17 +909,18 @@ function AgentRuns({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "エージェントの実行回数（Run A）" : "Agent runs in run A"}
       legend={[
-        { label: names.baseline, swatch: square(FILL.blue) },
-        { label: names.screening, swatch: square(FILL.coral) },
-        { label: names.candidates, swatch: square(FILL.sage) },
+        { label: names.baseline, icon: "config", swatch: square(FILL.blue) },
+        { label: names.screening, icon: "config", swatch: square(FILL.coral) },
+        { label: names.candidates, icon: "config", swatch: square(FILL.sage) },
         {
           label: ja ? "見積もり API の幅と典型値" : "Estimation API range and typical value",
+          icon: "api",
           swatch: <span aria-hidden className="inline-block h-1.5 w-4 shrink-0 rounded-full bg-stone-400 dark:bg-stone-500" />,
         },
       ]}
     >
       <Rows>
-        <Row label={ja ? "費用のページの式" : "Cost page formula"} sub={ja ? "(1 + 候補数) × 件数" : "(1 + candidates) × rows"}>
+        <Row icon="calc" label={ja ? "費用のページの式" : "Cost page formula"} sub={ja ? "(1 + 候補数) × 件数" : "(1 + candidates) × rows"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -834,6 +929,7 @@ function AgentRuns({ lang }: { lang: Lang }) {
           />
         </Row>
         <Row
+          icon="api"
           label={ja ? "見積もり API" : "Estimation API"}
           sub={
             ja
@@ -855,7 +951,7 @@ function AgentRuns({ lang }: { lang: Lang }) {
             />
           </div>
         </Row>
-        <Row label={ja ? "実測" : "Measured"} sub={ja ? "エージェントが受けたリクエスト" : "Requests the agent received"}>
+        <Row icon="records" label={ja ? "実測" : "Measured"} sub={ja ? "エージェントが受けたリクエスト" : "Requests the agent received"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -898,17 +994,18 @@ function JudgeAgreement({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "採点役の判定と手元の採点の一致率" : "How often the judge agreed with my scoring"}
       legend={[
-        { label: "task_adherence", swatch: square(FILL.stone) },
-        { label: ja ? "事例ごとの基準" : "Row criteria", swatch: square(FILL.sage) },
+        { label: "task_adherence", icon: "judge", swatch: square(FILL.stone) },
+        { label: ja ? "事例ごとの基準" : "Row criteria", icon: "criteria", swatch: square(FILL.sage) },
       ]}
     >
       <Rows wide>
-        <GroupHeading>
+        <GroupHeading icon="judge">
           {ja ? "task_adherence の合否と、4 項目すべての正誤" : "task_adherence pass/fail vs. all four fields correct"}
         </GroupHeading>
         {(["run_a", "run_b"] as const).map((run) => (
           <Row
             key={run}
+            icon="optimizer"
             label={
               ja
                 ? `Run ${run === "run_a" ? "A" : "B"}（${adherence[run].rows} 件）`
@@ -918,13 +1015,13 @@ function JudgeAgreement({ lang }: { lang: Lang }) {
             {bar(adherence[run].agreement, FILL.stone)}
           </Row>
         ))}
-        <GroupHeading>
+        <GroupHeading icon="criteria">
           {ja
             ? `事例ごとの基準と、対応する項目の正誤（Run A の全件評価 ${criteria[0].rows} 件）`
             : `Row criteria vs. the field each one checks (${criteria[0].rows} rows of run A's full evaluations)`}
         </GroupHeading>
         {criteria.map((criterion) => (
-          <Row key={criterion.field} label={fields[criterion.field]}>
+          <Row key={criterion.field} icon="criteria" label={fields[criterion.field]}>
             {bar(criterion.agreement, FILL.sage)}
           </Row>
         ))}
@@ -945,14 +1042,16 @@ function ComponentLengths({ lang }: { lang: Lang }) {
     : { instructions: "Instructions", tools: "Five tool descriptions" };
   const name = (component: string) =>
     names[component] ?? (ja ? `スキル ${component.replace("skill:", "")}` : `Skill ${component.replace("skill:", "")}`);
+  const icon = (component: string): DiagramIconName =>
+    component === "instructions" ? "instructions" : component === "tools" ? "tool" : "skill";
   const chars = (value: number) => num(lang, value);
 
   return (
     <Figure
       caption={ja ? "書き換えの前後の長さ（Run A、文字数）" : "Length before and after rewriting (run A, characters)"}
       legend={[
-        { label: ja ? "ベースライン" : "Baseline", swatch: square(FILL.stone) },
-        { label: ja ? "書き換えた後（1 回ごと）" : "After rewriting (each round)", swatch: disc(FILL.coral) },
+        { label: ja ? "ベースライン" : "Baseline", icon: "config", swatch: square(FILL.stone) },
+        { label: ja ? "書き換えた後（1 回ごと）" : "After rewriting (each round)", icon: "reflector", swatch: disc(FILL.coral) },
       ]}
       note={
         ja
@@ -968,6 +1067,7 @@ function ComponentLengths({ lang }: { lang: Lang }) {
           return (
             <Row
               key={component.component}
+              icon={icon(component.component)}
               label={name(component.component)}
               sub={`${chars(component.baseline)} → ${span(lang, chars(low), chars(high))}${ja ? " 文字" : ""}`}
             >
@@ -1032,10 +1132,10 @@ function CostBreakdown({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "Run A の費用：事前の見積もりと実測" : "Run A's cost: estimates and measured"}
       legend={[
-        { label: names.agent, swatch: square(FILL.blue) },
-        { label: names.adherence, swatch: square(FILL.sage) },
-        { label: names.criteria, swatch: square(FILL.coral) },
-        { label: names.reflector, swatch: square(FILL.sand) },
+        { label: names.agent, icon: "agent", swatch: square(FILL.blue) },
+        { label: names.adherence, icon: "judge", swatch: square(FILL.sage) },
+        { label: names.criteria, icon: "judge", swatch: square(FILL.coral) },
+        { label: names.reflector, icon: "reflector", swatch: square(FILL.sand) },
       ]}
       note={
         ja
@@ -1044,10 +1144,10 @@ function CostBreakdown({ lang }: { lang: Lang }) {
       }
     >
       <Rows wide>
-        <Row label={ja ? "費用のページの試算" : "Cost page estimate"}>
+        <Row icon="calc" label={ja ? "費用のページの試算" : "Cost page estimate"}>
           <StackedBar max={max} ticks={ticks} total={yen(lang, costs.formula.total)} segments={estimate(costs.formula)} />
         </Row>
-        <Row label={ja ? "見積もり API（典型）" : "Estimation API (typical)"}>
+        <Row icon="api" label={ja ? "見積もり API（典型）" : "Estimation API (typical)"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -1055,7 +1155,7 @@ function CostBreakdown({ lang }: { lang: Lang }) {
             segments={estimate(costs.estimate_typical)}
           />
         </Row>
-        <Row label={ja ? "見積もり API（上限）" : "Estimation API (ceiling)"}>
+        <Row icon="api" label={ja ? "見積もり API（上限）" : "Estimation API (ceiling)"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -1063,7 +1163,7 @@ function CostBreakdown({ lang }: { lang: Lang }) {
             segments={estimate(costs.estimate_ceiling)}
           />
         </Row>
-        <Row label={ja ? "実測" : "Measured"} sub={ja ? "ジョブの結果のトークン数から" : "From the job's token usage"}>
+        <Row icon="records" label={ja ? "実測" : "Measured"} sub={ja ? "ジョブの結果のトークン数から" : "From the job's token usage"}>
           <StackedBar
             max={max}
             ticks={ticks}
@@ -1163,8 +1263,8 @@ function Holdout({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "3 回ずつ解かせた正解率と、差の 95% 区間" : "Accuracy over three runs, and the 95% interval of the difference"}
       legend={[
-        { label: ja ? "ベースライン（1 回ごと）" : "Baseline (each run)", swatch: disc(FILL.stone) },
-        { label: ja ? "候補（1 回ごと）" : "Candidate (each run)", swatch: disc(FILL.coral) },
+        { label: ja ? "ベースライン（1 回ごと）" : "Baseline (each run)", icon: "config", swatch: disc(FILL.stone) },
+        { label: ja ? "候補（1 回ごと）" : "Candidate (each run)", icon: "config", swatch: disc(FILL.coral) },
         {
           label: ja ? "3 回の平均" : "Mean of the three runs",
           swatch: <span aria-hidden className="inline-block h-3.5 w-1 shrink-0 rounded-full bg-foreground" />,
@@ -1179,9 +1279,12 @@ function Holdout({ lang }: { lang: Lang }) {
       <div className={grid}>
         {groups.map((group) => (
           <Fragment key={group.key}>
-            <p className="pt-1 text-xs font-medium text-muted-foreground sm:col-span-3">
-              {group.title}
-              {group.sub && <span className="font-normal">{ja ? `　${group.sub}` : ` — ${group.sub}`}</span>}
+            <p className="flex items-start gap-1 pt-1 text-xs font-medium text-muted-foreground sm:col-span-3">
+              <HeadingIcon icon="dataset" />
+              <span>
+                {group.title}
+                {group.sub && <span className="font-normal">{ja ? `　${group.sub}` : ` — ${group.sub}`}</span>}
+              </span>
             </p>
             {[
               { side: "base", label: ja ? "ベースライン" : "Baseline", values: group.data.base, color: FILL.stone, solid: "bg-stone-600 dark:bg-stone-300" },
@@ -1189,7 +1292,7 @@ function Holdout({ lang }: { lang: Lang }) {
             ].map((row) => (
               <div key={row.side} className="space-y-1 sm:contents sm:space-y-0">
                 <div className="flex items-baseline justify-between text-sm text-foreground sm:block">
-                  {row.label}
+                  <Labelled icon="config">{row.label}</Labelled>
                   <span className="text-sm font-semibold tabular-nums sm:hidden">{percent(lang, row.values.mean)}</span>
                 </div>
                 <RepeatTrack
@@ -1210,8 +1313,9 @@ function Holdout({ lang }: { lang: Lang }) {
           <div aria-hidden className="hidden sm:block" />
         </div>
 
-        <p className="pt-4 text-xs font-medium text-muted-foreground sm:col-span-3">
-          {ja ? "差（候補 − ベースライン、ポイント）と 95% 区間" : "Difference (candidate − baseline, points) and its 95% interval"}
+        <p className="flex items-start gap-1 pt-4 text-xs font-medium text-muted-foreground sm:col-span-3">
+          <HeadingIcon icon="chart" />
+          <span>{ja ? "差（候補 − ベースライン、ポイント）と 95% 区間" : "Difference (candidate − baseline, points) and its 95% interval"}</span>
         </p>
         {groups.map((group) => {
           const [lo, hi] = group.data.ci95;
@@ -1221,7 +1325,7 @@ function Holdout({ lang }: { lang: Lang }) {
           return (
             <div key={`diff-${group.key}`} className="space-y-1 sm:contents sm:space-y-0">
               <div className="flex items-baseline justify-between gap-3 text-sm text-foreground sm:block">
-                {group.short}
+                <Labelled icon="dataset">{group.short}</Labelled>
                 <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground sm:hidden">{text}</span>
               </div>
               <div className="relative h-7">
@@ -1256,18 +1360,23 @@ function Holdout({ lang }: { lang: Lang }) {
 function Canaries({ lang }: { lang: Lang }) {
   const ja = lang === "ja";
   const rounds = figures.run_a.canaries;
-  const sources = [
-    { key: "query", label: ja ? "依頼文" : "Query", sub: ja ? "受付番号 R-26xxxx" : "receipt number R-26xxxx" },
-    { key: "tool_output", label: ja ? "ツールの返り値" : "Tool output", sub: ja ? "規程の番号 E-13、注記 KX-0412" : "rule E-13, note KX-0412" },
-    { key: "ground_truth", label: ja ? "正解" : "Answer key", sub: ja ? "経費規程 第12条 など" : "article numbers (第12条)" },
-    { key: "criteria", label: ja ? "採点の基準" : "Criteria", sub: ja ? "照合項目 CK-01 など" : "check items CK-01…" },
+  const sources: { key: string; icon: DiagramIconName; label: string; sub: string }[] = [
+    { key: "query", icon: "query", label: ja ? "依頼文" : "Query", sub: ja ? "受付番号 R-26xxxx" : "receipt number R-26xxxx" },
+    {
+      key: "tool_output",
+      icon: "tool",
+      label: ja ? "ツールの返り値" : "Tool output",
+      sub: ja ? "規程の番号 E-13、注記 KX-0412" : "rule E-13, note KX-0412",
+    },
+    { key: "ground_truth", icon: "answerkey", label: ja ? "正解" : "Answer key", sub: ja ? "経費規程 第12条 など" : "article numbers (第12条)" },
+    { key: "criteria", icon: "criteria", label: ja ? "採点の基準" : "Criteria", sub: ja ? "照合項目 CK-01 など" : "check items CK-01…" },
   ];
-  const component = (names: string[]) =>
-    names
-      .map((name) =>
-        name === "instructions" ? (ja ? "指示文" : "Instr.") : name === "tools" ? (ja ? "ツール" : "Tools") : ja ? "スキル" : "Skill",
-      )
-      .join("+");
+  const component = (name: string): { icon: DiagramIconName; text: string } =>
+    name === "instructions"
+      ? { icon: "instructions", text: ja ? "指示文" : "Instr." }
+      : name === "tools"
+        ? { icon: "tool", text: ja ? "ツール" : "Tools" }
+        : { icon: "skill", text: ja ? "スキル" : "Skill" };
   const row = "grid grid-cols-1 gap-y-1 sm:grid-cols-[11rem_minmax(0,1fr)] sm:items-center sm:gap-x-2 sm:gap-y-0";
   const cells = "grid grid-cols-[repeat(9,minmax(0,1fr))] items-center gap-x-1";
 
@@ -1291,7 +1400,20 @@ function Canaries({ lang }: { lang: Lang }) {
             {rounds.map((entry) => (
               <span key={entry.round} className="text-center text-xs leading-tight text-foreground">
                 {entry.round}
-                <span className="block text-[10px] text-muted-foreground">{component(entry.components)}</span>
+                <span className="flex items-end justify-center text-[10px] text-muted-foreground">
+                  {entry.components.map((name, index) => {
+                    const { icon, text } = component(name);
+                    return (
+                      <Fragment key={`${name}-${index}`}>
+                        {index > 0 && "+"}
+                        <span className="flex flex-col items-center md:flex-row md:gap-0.5">
+                          <DiagramIcon name={icon} className="my-0.5 h-3 w-3" />
+                          {text}
+                        </span>
+                      </Fragment>
+                    );
+                  })}
+                </span>
               </span>
             ))}
           </div>
@@ -1299,7 +1421,7 @@ function Canaries({ lang }: { lang: Lang }) {
         {sources.map((source) => (
           <div key={source.key} className={row}>
             <div className="text-sm leading-tight text-foreground">
-              {source.label}
+              <Labelled icon={source.icon}>{source.label}</Labelled>
               <span className="ml-2 text-[11px] leading-snug text-muted-foreground sm:ml-0 sm:block">{source.sub}</span>
             </div>
             <div className={cells}>
@@ -1338,9 +1460,10 @@ function CostFormula({ lang }: { lang: Lang }) {
   const tokenMax = 9000;
   const tokenTicks = [0, 2000, 4000, 6000, 8000];
   const calls = (value: number) => (ja ? `${num(lang, value)} 回` : num(lang, value));
-  const roles = [
+  const roles: { key: string; icon: DiagramIconName; label: string; formula: string; stage: typeof agent }[] = [
     {
       key: "agent",
+      icon: "agent",
       label: ja ? "エージェントの実行" : "Agent runs",
       formula: ja
         ? `(1 + 候補 ${example.candidates} つ) × ${example.rows} 件`
@@ -1349,6 +1472,7 @@ function CostFormula({ lang }: { lang: Lang }) {
     },
     {
       key: "evaluation",
+      icon: "judge",
       label: ja ? "採点" : "Judge calls",
       formula: ja
         ? `${num(lang, agent.calls)} 回 × 評価器 ${example.evaluators} つ`
@@ -1357,6 +1481,7 @@ function CostFormula({ lang }: { lang: Lang }) {
     },
     {
       key: "optimization",
+      icon: "reflector",
       label: ja ? "反省" : "Reflection calls",
       formula: ja ? "アルゴリズムが決める（例の値）" : "Set by the algorithm (the example's value)",
       stage: optimization,
@@ -1383,7 +1508,7 @@ function CostFormula({ lang }: { lang: Lang }) {
       <Rows wide>
         <GroupHeading>{ja ? "呼び出しの回数" : "Calls"}</GroupHeading>
         {roles.map((role) => (
-          <Row key={role.key} label={role.label} sub={role.formula}>
+          <Row key={role.key} icon={role.icon} label={role.label} sub={role.formula}>
             <StackedBar
               max={callMax}
               ticks={callTicks}
@@ -1401,6 +1526,7 @@ function CostFormula({ lang }: { lang: Lang }) {
           return (
             <Row
               key={`${role.key}-tokens`}
+              icon={role.icon}
               label={role.label}
               sub={ja ? `入力 ${num(lang, input)}・出力 ${num(lang, output)}` : `${num(lang, input)} in, ${num(lang, output)} out`}
             >
@@ -1473,8 +1599,8 @@ function BaselineErrors({ lang }: { lang: Lang }) {
           : "The data, the baseline's exact-match rate, and why its amounts were wrong"
       }
       legend={[
-        { label: ja ? "最初の版のデータ" : "First version of the data", swatch: disc("bg-stone-400 dark:bg-stone-500") },
-        { label: ja ? "境目の明細を足した後" : "After adding boundary lines", swatch: disc(FILL.coral) },
+        { label: ja ? "最初の版のデータ" : "First version of the data", icon: "dataset", swatch: disc("bg-stone-400 dark:bg-stone-500") },
+        { label: ja ? "境目の明細を足した後" : "After adding boundary lines", icon: "dataset", swatch: disc(FILL.coral) },
       ]}
       note={
         ja
@@ -1487,6 +1613,7 @@ function BaselineErrors({ lang }: { lang: Lang }) {
         {splits.map((split) => (
           <Row
             key={split.key}
+            icon="dataset"
             label={split.label}
             sub={split.key === "holdout" ? (ja ? "Foundry に登録しない" : "Never uploaded to Foundry") : undefined}
           >
@@ -1498,9 +1625,9 @@ function BaselineErrors({ lang }: { lang: Lang }) {
             />
           </Row>
         ))}
-        <GroupHeading>{ja ? "ベースラインの正解率" : "Baseline exact-match rate"}</GroupHeading>
+        <GroupHeading icon="config">{ja ? "ベースラインの正解率" : "Baseline exact-match rate"}</GroupHeading>
         {rates.map((rate) => (
-          <Row key={rate.split} label={rate.label} sub={`${percent(lang, rate.first, 0)} → ${percent(lang, rate.final, 0)}`}>
+          <Row key={rate.split} icon="dataset" label={rate.label} sub={`${percent(lang, rate.first, 0)} → ${percent(lang, rate.final, 0)}`}>
             <div className="relative h-7">
               <Gridlines ticks={rateTicks} max={1} />
               <span
@@ -1553,7 +1680,8 @@ function RoundSessions({ lang }: { lang: Lang }) {
   const { round, candidate, sessions } = figures.run_a.round_sessions;
   const stats = figures.run_a.startup;
   const W = 680;
-  const X0 = 150;
+  // Room for the row labels and their icons; "Candidate 1, full evaluation" is the longest.
+  const X0 = ja ? 150 : 170;
   const X1 = 660;
   const T = Math.ceil(Math.max(...sessions.map((s) => s.end)) / 60) * 60;
   const x = (seconds: number) => X0 + (seconds / T) * (X1 - X0);
@@ -1597,11 +1725,12 @@ function RoundSessions({ lang }: { lang: Lang }) {
       }
       legend={[
         { label: ja ? "起動から最初のリクエストまで" : "Start-up to first request", swatch: square(FILL.stone) },
-        { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", swatch: square(FILL.sage) },
-        { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", swatch: square(FILL.coral) },
-        { label: ja ? "全件評価" : "Full evaluation", swatch: square(FILL.blue) },
+        { label: ja ? "親が解いた 3 件" : "Parent, 3 rows", icon: "config", swatch: square(FILL.sage) },
+        { label: ja ? "子が解いた 3 件（受理）" : "Child, 3 rows (accepted)", icon: "config", swatch: square(FILL.coral) },
+        { label: ja ? "全件評価" : "Full evaluation", icon: "config", swatch: square(FILL.blue) },
         {
           label: ja ? "ドラフト版の作成から起動まで" : "Draft created to process start",
+          icon: "version",
           swatch: <span aria-hidden className="inline-block w-4 shrink-0 border-t-2 border-dashed border-muted-foreground" />,
         },
       ]}
@@ -1626,9 +1755,9 @@ function RoundSessions({ lang }: { lang: Lang }) {
             const handling = session.end - session.first_request;
             return (
               <g key={session.kind}>
-                <text x={X0 - 10} y={row + 4} textAnchor="end" fontSize={11} className="fill-foreground">
+                <SvgLabel icon="agent" x={X0 - 10} y={row} width={X0 - 10} align="end" className="text-foreground">
                   {name(session)}
-                </text>
+                </SvgLabel>
                 <text x={X0 - 10} y={row + 17} textAnchor="end" fontSize={10} className="fill-muted-foreground">
                   {ja ? `${session.requests} 件` : `${session.requests} requests`}
                 </text>
@@ -1750,8 +1879,8 @@ function DraftAccumulation({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "エージェントのバージョンの数：ドラフト版は試行のたびに増え、減らなかった" : "Agent versions: one more draft per attempt, none removed"}
       legend={[
-        { label: ja ? "デプロイしたバージョン" : "Deployed versions", swatch: square(FILL.stone) },
-        { label: ja ? "ドラフト版" : "Draft versions", swatch: square(FILL.coral) },
+        { label: ja ? "デプロイしたバージョン" : "Deployed versions", icon: "version", swatch: square(FILL.stone) },
+        { label: ja ? "ドラフト版" : "Draft versions", icon: "version", swatch: square(FILL.coral) },
       ]}
       note={
         ja
@@ -1770,9 +1899,16 @@ function DraftAccumulation({ lang }: { lang: Lang }) {
                 height={Y0 - Y1 + 18}
                 className="fill-[#8eaed0] opacity-20 dark:fill-[#7f9fc2]"
               />
-              <text x={(x(runs[run].start_min) + x(runs[run].end_min)) / 2} y={Y1 - 6} textAnchor="middle" fontSize={11} className="fill-foreground">
+              <SvgLabel
+                icon="optimizer"
+                x={(x(runs[run].start_min) + x(runs[run].end_min)) / 2}
+                y={Y1 - 10}
+                width={160}
+                align="middle"
+                className="text-foreground"
+              >
                 {`${run === "run_a" ? "Run A" : "Run B"}${ja ? `（${num(lang, Math.floor(runs[run].end_min - runs[run].start_min))} 分）` : ` (${num(lang, Math.floor(runs[run].end_min - runs[run].start_min))} min)`}`}
-              </text>
+              </SvgLabel>
             </g>
           ))}
           {yTicks.map((tick) => (
@@ -1818,17 +1954,24 @@ function DraftAccumulation({ lang }: { lang: Lang }) {
 function RowScores({ lang }: { lang: Lang }) {
   const ja = lang === "ja";
   const { rows, avg_score: average } = figures.run_a.row_scores;
-  const columns = [
-    { key: "task_adherence", label: "task_adherence" },
-    { key: "decision", label: ja ? "判定" : "Decision" },
-    { key: "violations", label: ja ? "違反明細" : "Violations" },
-    { key: "reimbursable", label: ja ? "精算可能額" : "Amount" },
-    { key: "approver", label: ja ? "承認者" : "Approver" },
+  const columns: { key: string; icon: DiagramIconName; label: string }[] = [
+    { key: "task_adherence", icon: "judge", label: "task_adherence" },
+    { key: "decision", icon: "criteria", label: ja ? "判定" : "Decision" },
+    { key: "violations", icon: "criteria", label: ja ? "違反明細" : "Violations" },
+    { key: "reimbursable", icon: "criteria", label: ja ? "精算可能額" : "Amount" },
+    { key: "approver", icon: "criteria", label: ja ? "承認者" : "Approver" },
   ];
   const tone = (value: number) =>
     value === 1 ? `${FILL.sage} text-stone-950` : value === 0 ? "bg-muted text-muted-foreground" : `${FILL.sand} text-stone-950`;
-  const grid =
-    "grid grid-cols-[2.9rem_repeat(5,minmax(0,1fr))_2.6rem] items-center gap-1 sm:grid-cols-[3.4rem_repeat(5,minmax(0,1fr))_5.5rem]";
+  const columnWidths = "grid grid-cols-[2.9rem_repeat(5,minmax(0,1fr))_2.6rem] gap-1 sm:grid-cols-[3.4rem_repeat(5,minmax(0,1fr))_5.5rem]";
+  const grid = `${columnWidths} items-center`;
+  /* Narrow columns put the icon above the column name; wider ones put it in front. */
+  const heading = (icon: DiagramIconName, label: string, wrap = false) => (
+    <span className="flex flex-col items-center gap-0.5 text-center md:flex-row md:justify-center md:gap-1">
+      <DiagramIcon name={icon} className="h-3 w-3" />
+      <span className={`min-w-0 max-w-full ${wrap ? "[overflow-wrap:anywhere]" : ""}`}>{label}</span>
+    </span>
+  );
 
   return (
     <Figure
@@ -1846,14 +1989,15 @@ function RowScores({ lang }: { lang: Lang }) {
     >
       <div className="overflow-x-auto">
         <div className="min-w-[18rem] space-y-1 text-xs tabular-nums">
-          <div className={`${grid} pb-1 text-[11px] leading-tight text-muted-foreground`}>
-            <span />
+          <div className={`${columnWidths} items-start pb-1 text-[11px] leading-tight text-muted-foreground md:items-center`}>
+            {/* The row names below are examples (dataset rows). */}
+            <span className="flex h-full items-end md:items-center">
+              <DiagramIcon name="example" className="h-3 w-3" />
+            </span>
             {columns.map((column) => (
-              <span key={column.key} className="text-center [overflow-wrap:anywhere]">
-                {column.label}
-              </span>
+              <Fragment key={column.key}>{heading(column.icon, column.label, true)}</Fragment>
             ))}
-            <span className="text-center">{ja ? "事例の点数" : "Row score"}</span>
+            {heading("score", ja ? "事例の点数" : "Row score")}
           </div>
           {rows.map((row) => (
             <div key={row.row} className={grid}>
@@ -1872,7 +2016,8 @@ function RowScores({ lang }: { lang: Lang }) {
             </div>
           ))}
           <div className={`${grid} border-t border-border pt-1.5`}>
-            <span className="col-span-6 text-right text-muted-foreground">
+            <span className="col-span-6 flex items-center justify-end gap-1 text-muted-foreground">
+              <DiagramIcon name="score" className="h-3 w-3" />
               {ja ? "平均（Agent Optimizer の点数）" : "Mean (Agent Optimizer score)"}
             </span>
             <span className="text-right font-semibold text-foreground">{average}</span>
@@ -1907,10 +2052,15 @@ function ScreeningVerdicts({ lang }: { lang: Lang }) {
       legend={[
         {
           label: ja ? "task_adherence の合格数" : "task_adherence passes",
+          icon: "judge",
           swatch: <span aria-hidden className="inline-block w-4 shrink-0 border-t-2 border-dashed border-stone-400 dark:border-stone-500" />,
         },
-        { label: ja ? "手元の採点の正解数" : "Exact matches (my scoring)", swatch: <span aria-hidden className="inline-block h-0.5 w-4 shrink-0 bg-accent" /> },
-        { label: ja ? "子が受理されたラウンド" : "Round whose child was accepted", swatch: square("border-2 border-accent bg-transparent") },
+        {
+          label: ja ? "手元の採点の正解数" : "Exact matches (my scoring)",
+          icon: "code",
+          swatch: <span aria-hidden className="inline-block h-0.5 w-4 shrink-0 bg-accent" />,
+        },
+        { label: ja ? "子が受理されたラウンド" : "Round whose child was accepted", icon: "success", swatch: square("border-2 border-accent bg-transparent") },
       ]}
       note={
         ja
@@ -2013,8 +2163,8 @@ function InstructionSections({ lang }: { lang: Lang }) {
           : `What candidate 3's instructions are made of: characters per section (${num(lang, chars)} in all)`
       }
       legend={[
-        { label: ja ? "ベースライン（全文）" : "Baseline (whole text)", swatch: square(FILL.stone) },
-        { label: ja ? "候補 3 の見出しごと" : "Candidate 3, per section", swatch: square(FILL.coral) },
+        { label: ja ? "ベースライン（全文）" : "Baseline (whole text)", icon: "config", swatch: square(FILL.stone) },
+        { label: ja ? "候補 3 の見出しごと" : "Candidate 3, per section", icon: "config", swatch: square(FILL.coral) },
       ]}
       note={
         ja
@@ -2024,7 +2174,11 @@ function InstructionSections({ lang }: { lang: Lang }) {
     >
       <div className="space-y-1.5">
         <div className={row}>
-          <span className="text-xs leading-snug text-foreground">{ja ? "ベースライン（全文）" : "Baseline (whole text)"}</span>
+          <span className="text-xs leading-snug text-foreground">
+            <Labelled icon="config" small>
+              {ja ? "ベースライン（全文）" : "Baseline (whole text)"}
+            </Labelled>
+          </span>
           {bar(baseline, FILL.stone, `${ja ? "ベースライン" : "Baseline"}: ${num(lang, baseline)}`)}
         </div>
         {sections.map((section, index) => (
@@ -2073,8 +2227,8 @@ function ToolDescriptions({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "ツールの説明の長さ（Run A、文字数）" : "Length of each tool's descriptions (run A, characters)"}
       legend={[
-        { label: ja ? "関数の説明" : "Function description", swatch: square(FILL.blue) },
-        { label: ja ? "パラメーターの説明" : "Parameter descriptions", swatch: square(FILL.sand) },
+        { label: ja ? "関数の説明" : "Function description", icon: "tool", swatch: square(FILL.blue) },
+        { label: ja ? "パラメーターの説明" : "Parameter descriptions", icon: "tool", swatch: square(FILL.sand) },
       ]}
       note={
         schemaChanged
@@ -2088,7 +2242,7 @@ function ToolDescriptions({ lang }: { lang: Lang }) {
     >
       <Rows wide>
         {tools.map((tool) => (
-          <Row key={tool.tool} label={<code className="text-[13px]">{tool.tool}</code>}>
+          <Row key={tool.tool} icon="tool" label={<code className="text-[13px]">{tool.tool}</code>}>
             <div className="space-y-1">
               {line(ja ? "ベースライン" : "Baseline", tool.baseline)}
               {tool.rewrites.map((rewrite) => (
@@ -2107,11 +2261,29 @@ function ToolDescriptions({ lang }: { lang: Lang }) {
 function TokensPerCall({ lang }: { lang: Lang }) {
   const ja = lang === "ja";
   const { assumed, measured, model_calls_per_run: perRun } = figures.run_a.tokens_per_call;
-  const roles = [
-    { key: "agent", label: ja ? "エージェントの実行" : "Agent run", assumed: assumed.agent, measured: measured.agent },
-    { key: "adherence", label: ja ? "採点（task_adherence）" : "Judge (task_adherence)", assumed: assumed.evaluation, measured: measured.task_adherence },
-    { key: "criteria", label: ja ? "採点（事例ごとの基準）" : "Judge (row criteria)", assumed: null, measured: measured.criteria },
-    { key: "reflection", label: ja ? "反省" : "Reflection", assumed: assumed.optimization, measured: measured.optimization },
+  const roles: {
+    key: string;
+    icon: DiagramIconName;
+    label: string;
+    assumed: Tokens | null;
+    measured: PerCall;
+  }[] = [
+    { key: "agent", icon: "agent", label: ja ? "エージェントの実行" : "Agent run", assumed: assumed.agent, measured: measured.agent },
+    {
+      key: "adherence",
+      icon: "judge",
+      label: ja ? "採点（task_adherence）" : "Judge (task_adherence)",
+      assumed: assumed.evaluation,
+      measured: measured.task_adherence,
+    },
+    { key: "criteria", icon: "judge", label: ja ? "採点（事例ごとの基準）" : "Judge (row criteria)", assumed: null, measured: measured.criteria },
+    {
+      key: "reflection",
+      icon: "reflector",
+      label: ja ? "反省" : "Reflection",
+      assumed: assumed.optimization,
+      measured: measured.optimization,
+    },
   ];
   const panels = [
     { key: "input" as const, title: ja ? "入力トークン" : "Input tokens", max: 15000, ticks: [0, 5000, 10000, 15000] },
@@ -2142,8 +2314,8 @@ function TokensPerCall({ lang }: { lang: Lang }) {
     <Figure
       caption={ja ? "1 回の呼び出しあたりのトークン：費用のページの想定と実測（Run A）" : "Tokens per call: the cost page's assumptions and run A's measurements"}
       legend={[
-        { label: ja ? "費用のページの想定" : "Cost page assumption", swatch: square(FILL.stone) },
-        { label: ja ? "実測" : "Measured", swatch: square(FILL.coral) },
+        { label: ja ? "費用のページの想定" : "Cost page assumption", icon: "calc", swatch: square(FILL.stone) },
+        { label: ja ? "実測" : "Measured", icon: "records", swatch: square(FILL.coral) },
       ]}
       note={
         ja
@@ -2156,7 +2328,12 @@ function TokensPerCall({ lang }: { lang: Lang }) {
           <Fragment key={panel.key}>
             <GroupHeading>{ja ? `${panel.title}（1 回あたり）` : `${panel.title} per call`}</GroupHeading>
             {roles.map((role) => (
-              <Row key={`${panel.key}-${role.key}`} label={role.label} sub={panel.key === "input" ? calls(role.measured) : undefined}>
+              <Row
+                key={`${panel.key}-${role.key}`}
+                icon={role.icon}
+                label={role.label}
+                sub={panel.key === "input" ? calls(role.measured) : undefined}
+              >
                 <div className="space-y-1">
                   {bar(role.assumed ? role.assumed[panel.key] : null, panel.max, panel.ticks, FILL.stone, ja ? "想定" : "Assumed")}
                   {bar(role.measured[panel.key], panel.max, panel.ticks, FILL.coral, ja ? "実測" : "Measured")}

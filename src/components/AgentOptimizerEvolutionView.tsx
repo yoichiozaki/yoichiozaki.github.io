@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { DiagramIcon, type DiagramIconName } from "./DiagramIcon";
 
 export type ComponentKey = "instructions" | "skill:foreign-currency" | "skill:per-person-check" | "tools";
 export type EvolutionTool = { name: string; description: string; parameters: { name: string; description: string }[] };
@@ -53,6 +54,13 @@ const TONE: Record<ComponentKey, string> = {
   "skill:foreign-currency": "bg-[#97bfa3] dark:bg-[#86ad93]",
   "skill:per-person-check": "bg-[#d8bb83] dark:bg-[#c9aa6a]",
   tools: "bg-[#b9a6cf] dark:bg-[#a893c0]",
+};
+/* What each file is, with the icons the article's other figures use. */
+const ICON: Record<ComponentKey, DiagramIconName> = {
+  instructions: "instructions",
+  "skill:foreign-currency": "skill",
+  "skill:per-person-check": "skill",
+  tools: "tool",
 };
 const VALUE =
   "whitespace-nowrap rounded-[3px] bg-accent/20 px-0.5 text-foreground underline decoration-accent decoration-2 underline-offset-2";
@@ -283,7 +291,10 @@ export function AgentOptimizerEvolutionView({ lang, steps, docs, marks, chips, l
             </nav>
 
             <div role="group" aria-label={labels.files} className="shrink-0 border-b border-border px-2.5 py-1.5">
-              <p className="px-1.5 pb-0.5 text-[11px] text-muted-foreground">{step.context}</p>
+              <p className="flex items-center gap-1 px-1.5 pb-0.5 text-[11px] text-muted-foreground">
+                <DiagramIcon name="config" className="h-3 w-3" />
+                {step.context}
+              </p>
               <ul>
                 {step.files.map((file) => {
                   const animated = replacing && file.key === step.focus && step.before;
@@ -300,6 +311,7 @@ export function AgentOptimizerEvolutionView({ lang, steps, docs, marks, chips, l
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
                           <span aria-hidden className={`h-2.5 w-2.5 shrink-0 rounded-[3px] ${TONE[file.key]}`} />
+                          <DiagramIcon name={ICON[file.key]} className="-ml-0.5 h-3 w-3" />
                           <span className="truncate font-mono text-[11.5px]">{file.path}</span>
                           {file.changed ? (
                             <>
@@ -332,7 +344,10 @@ export function AgentOptimizerEvolutionView({ lang, steps, docs, marks, chips, l
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 pt-2">
-              <span className="font-mono text-xs font-semibold">{shown.path}</span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold">
+                <DiagramIcon name={ICON[shown.key]} className="h-3.5 w-3.5" />
+                {shown.path}
+              </span>
               <span className="text-xs tabular-nums text-muted-foreground">
                 {replacing && step.before ? (
                   <>
@@ -350,10 +365,11 @@ export function AgentOptimizerEvolutionView({ lang, steps, docs, marks, chips, l
               </span>
               {step.verdict && (
                 <span
-                  className={`ml-auto rounded-md px-2 py-0.5 text-xs font-semibold transition-[opacity,transform] duration-300 motion-reduce:transition-none group-data-[verdict=off]:translate-y-1 group-data-[verdict=off]:opacity-0 ${
+                  className={`ml-auto inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold transition-[opacity,transform] duration-300 motion-reduce:transition-none group-data-[verdict=off]:translate-y-1 group-data-[verdict=off]:opacity-0 ${
                     step.verdict.accepted ? "bg-accent text-accent-foreground" : "border border-border text-muted-foreground"
                   }`}
                 >
+                  <DiagramIcon name={step.verdict.accepted ? "success" : "failure"} className="h-3 w-3" />
                   {step.verdict.label}
                 </span>
               )}
@@ -393,7 +409,10 @@ export function AgentOptimizerEvolutionView({ lang, steps, docs, marks, chips, l
             <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-0.5 border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
                 <span aria-hidden className="h-2.5 w-4 rounded-[3px] bg-accent/30 ring-1 ring-accent" />
-                {labels.legendValue}
+                <span className="inline-flex items-center gap-1">
+                  <DiagramIcon name="example" className="h-3 w-3" />
+                  {labels.legendValue}
+                </span>
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span aria-hidden className="h-2.5 w-4 rounded-[3px] bg-red-500/20 ring-1 ring-red-500" />
@@ -401,7 +420,10 @@ export function AgentOptimizerEvolutionView({ lang, steps, docs, marks, chips, l
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <span aria-hidden className="h-2.5 w-2.5 rounded-full bg-accent" />
-                {labels.legendAccepted}
+                <span className="inline-flex items-center gap-1">
+                  <DiagramIcon name="success" className="h-3 w-3" />
+                  {labels.legendAccepted}
+                </span>
               </span>
               {labels.note && <span className="hidden sm:inline">{labels.note}</span>}
             </div>

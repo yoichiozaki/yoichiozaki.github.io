@@ -22,6 +22,7 @@ Figures in blog posts drawn with [Archify](https://github.com/tt-a1i/archify) (A
 | Path | Contents |
 | --- | --- |
 | `diagrams/<slug>/<name>.<ja\|en>.json` | Sources (Archify JSON-IR). Every diagram needs both languages. |
+| `diagrams/<slug>/icons.json` | Optional. The icon in the top-left corner of each box (see "Node icons" below). |
 | `diagrams/locales/ja.json` | Japanese viewer UI catalog, injected as `meta.translations` (Archify's `examples/locales/ja.json` plus the 52 keys it lacked, translated for this site). |
 | `public/diagrams/<slug>/<name>.<locale>.embed.html` | Generated. Script-free figure shown in the article. |
 | `public/diagrams/<slug>/<name>.<locale>.html` | Generated. Full interactive viewer. |
@@ -49,10 +50,25 @@ When it publishes a diagram, the build also adjusts two things in Archify's outp
 
 - **Japanese fonts.** Archify falls back to Chinese fonts (`PingFang SC`, `Microsoft YaHei`, …) for CJK text, which draws Japanese kanji with Chinese glyph shapes; on Windows, its stacks alone draw Japanese with Microsoft YaHei. The build (`scripts/japanese-fonts.mjs`) puts Japanese system fonts (Hiragino Sans, Yu Gothic UI, Yu Gothic, Meiryo, Noto Sans CJK JP; Hiragino Mincho, Yu Mincho for serif titles) right before the first Chinese font in every font stack that names one, so figures use the same Japanese fonts as the article text. It first drops the Japanese fonts a stack already lists, so an Archify copy patched to list Japanese fonts publishes the same files as the release. It fails if a Chinese font is still listed ahead of every Japanese one, which means a new Archify version changed its stylesheet. The swap happens after Archify's browser check, which is still valid because the Japanese fonts draw kana and kanji no wider than the Chinese ones.
 - **No update banner.** Finalize runs with `--no-update-notice`, so Archify's "new version available" banner never reaches published pages. The build log still reports an available update.
+- **Node icons.** When `diagrams/<slug>/icons.json` lists a diagram, the build replaces the small symbol Archify draws in the top-left corner of each of its boxes with the site's icon for what the box is (see "Node icons" below).
 
 Before it builds anything, the build checks one more thing in Archify itself:
 
 - **Japanese labels.** Archify draws an architecture label or sublabel above its default size only when every character is on a list of glyphs whose width it can estimate. The list stops katakana at U+30FA, so a label with ー, ・, 々, 〜, or full-width brackets and signs keeps the default size: an 11px node label next to 14px ones, or an 8px relationship label. `node scripts/japanese-labels.mjs` widens that range in Archify's renderer to the rest of the katakana block, the hiragana iteration marks, the CJK symbols, and the full-width forms. Archify's width estimate already counts all of these as full width, so the labels still fit, and the browser check confirms it. The build stops with a message when the installation lacks the patch, as it does after every Archify update.
+
+## Node icons
+
+Archify's own corner symbols are generic (`<>` for a backend, a cloud, a database cylinder) and come from a fixed list of 22, which has nothing for a model, a file, a configuration or a dataset. To show what each box is, list an icon for every node in `diagrams/<slug>/icons.json`:
+
+```json
+{
+  "question-map": { "agent": "agent", "reflector": "reflector", "holdout": "dataset" }
+}
+```
+
+- Keys are diagram names, then node IDs; the ja and en sources share the IDs, so one entry covers both. A listed diagram must name every node (the build and `src/lib/archify-diagrams.test.ts` fail otherwise). Diagrams that are not listed keep Archify's symbols.
+- The icons are the line icons in `src/data/diagram-icons.json` (16-unit grid, stroked with the box's color); React figures draw the same shapes with `src/components/DiagramIcon.tsx`, so a post can use one vocabulary across Archify and React figures. Give a post a legend of the icons it uses (`agent-optimizer-anatomy` has `AgentOptimizerIconLegend`).
+- `scripts/diagram-icons.mjs` swaps the symbol after Archify's checks, in the published embed and viewer. A default-sized symbol (11px at a 6px inset) becomes a 14px icon at a 4px inset, which stays inside the 19px corner Archify keeps clear of labels; a symbol Archify shrank for a short box keeps its size. The mapping, the shapes it uses, and that placement are part of a diagram's input key, so changing any of them rebuilds the diagrams that use them.
 
 ## Sizing
 
