@@ -60,7 +60,7 @@ const TEXT = {
     legendExample: "事例（申請 1 件）",
     legendConfig: "設定（紫は書き換え後）",
     poolSub: "1 行が 1 つの設定",
-    poolColumns: "比較用の 5 件",
+    poolColumns: "比較用の事例の番号",
     empty: "まだ空",
     later: "ラウンドを何回か重ねたあと",
     muchLater: "さらにラウンドを重ねたあと",
@@ -116,7 +116,7 @@ const TEXT = {
     legendExample: "example (one report)",
     legendConfig: "configuration (purple: rewritten)",
     poolSub: "One row per configuration",
-    poolColumns: "5 comparison examples",
+    poolColumns: "comparison example number",
     empty: "empty",
     later: "after a few rounds",
     muchLater: "after more rounds",
@@ -375,8 +375,8 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
       <p className="text-[10px] leading-snug text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.poolSub}</p>
       <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 pl-2">
         {Array.from({ length: COMPARISON }, (_, j) => (
-          <span key={j} className={CELL}>
-            <ExampleIcon tone="comparison" label={j + 1} size="md" />
+          <span key={j} className={`${CELL} text-[10px] font-semibold leading-none tabular-nums text-[#4f76a0] dark:text-[#a9c3df] lg:text-[11px]`}>
+            {j + 1}
           </span>
         ))}
         <span className="ml-1 whitespace-nowrap text-[10px] leading-tight text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.poolColumns}</span>
