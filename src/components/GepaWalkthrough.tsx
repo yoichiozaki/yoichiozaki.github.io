@@ -57,6 +57,8 @@ const TEXT = {
     problemTotal: "エージェントの実行：15 件 × 3 = 45 回",
     problemNote: "候補が 1 つ増えるたびに 15 回増える。成績の悪い候補でも同じ",
     pool: "候補の集まり",
+    poolSub: "1 行が 1 つの設定",
+    poolColumns: "比較用の 5 件",
     empty: "まだ空",
     later: "ラウンドを何回か重ねたあと",
     muchLater: "さらにラウンドを重ねたあと",
@@ -88,7 +90,7 @@ const TEXT = {
     aria: [
       "図：データセットの 15 件を、ベースラインと候補 2 つがそれぞれ解き、エージェントの実行は 45 回になる。",
       "図：訓練データを、反省用の 10 件と比較用の 5 件に分けた。",
-      "図：ベースラインが比較用の 5 件を解いて採点され、候補の集まりに入った。右側に、ラウンドの段階①〜⑤が並ぶ。",
+      "図：ベースラインが比較用の 5 件を解いて採点され、候補の集まりに入った。解けたのは 2 件目だけ。右側に、ラウンドの段階①〜⑤が並ぶ。",
       "図：ラウンド 1 の①。候補の集まりにはベースラインしかないので、ベースラインが親になる。",
       "図：ラウンド 1 の②。反省用から 3 件を取り出して親に解かせた。解けたのは 3 件中 1 件。",
       "図：ラウンド 1 の③。反省役が、親の指示文を書き換えて子を作った。",
@@ -109,6 +111,8 @@ const TEXT = {
     problemTotal: "Agent runs: 15 examples × 3 = 45",
     problemNote: "Each new candidate adds 15 more, even a worse one",
     pool: "Candidate pool",
+    poolSub: "One row per configuration",
+    poolColumns: "5 comparison examples",
     empty: "empty",
     later: "after a few rounds",
     muchLater: "after more rounds",
@@ -140,7 +144,7 @@ const TEXT = {
     aria: [
       "Figure: the baseline and two candidates each solve all 15 examples, 45 agent runs in all.",
       "Figure: the training data split into 10 reflection examples and 5 comparison examples.",
-      "Figure: the baseline solved the 5 comparison examples, was scored, and entered the pool. On the right, a round's stages ① to ⑤ are listed.",
+      "Figure: the baseline was run on the 5 comparison examples, solved only the second, and entered the pool. On the right, a round's stages ① to ⑤ are listed.",
       "Figure: round 1, stage ①. The pool holds only the baseline, so the baseline is the parent.",
       "Figure: round 1, stage ②. Three reflection examples taken as a batch; the parent solved 1 of 3.",
       "Figure: round 1, stage ③. The reflector rewrote the parent's instructions to make a child.",
@@ -296,12 +300,14 @@ function PoolPanel({ t, s }: { t: Text; s: number }) {
   return (
     <div className="min-w-0">
       <p className="text-[11px] font-medium sm:text-xs lg:text-[13px]">{t.pool}</p>
-      <div className="mt-1.5 flex gap-1 pl-2">
+      <p className="text-[10px] leading-snug text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.poolSub}</p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 pl-2">
         {Array.from({ length: COMPARISON }, (_, j) => (
           <span key={j} className="flex w-3 flex-col items-center lg:w-3.5">
             <Square tone={TONE.comparison} small />
           </span>
         ))}
+        <span className="ml-1 whitespace-nowrap text-[10px] leading-tight text-muted-foreground sm:text-[10.5px] lg:text-xs">{t.poolColumns}</span>
       </div>
       <p className={`mt-1 min-h-[1.25em] text-[10px] text-muted-foreground ${FADE} ${note ? "opacity-100" : "opacity-0"}`}>{note}</p>
       <ul className="mt-1 space-y-1">
