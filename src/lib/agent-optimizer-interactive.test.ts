@@ -38,21 +38,34 @@ describe("GepaWalkthrough", () => {
     expect(html).toContain('role="img"');
   });
 
-  it("flies sheets between elements the figure draws at that step, and reveals everything it hides", () => {
+  it("acts each step out with elements the figure draws at that step, and reveals everything it hides", () => {
     for (const [id, plan] of Object.entries(ANIMATIONS)) {
       const step = GEPA_STEPS.indexOf(id as (typeof GEPA_STEPS)[number]);
       const html = renderToStaticMarkup(createElement(GepaFigure, { lang: "ja", step }));
+      const named: string[] = [];
       const revealed = new Set<string>();
       for (const beat of plan?.beats ?? []) {
         if (beat.kind === "fly") {
           expect(beat.to, id).toHaveLength(beat.from.length);
-          for (const el of [...beat.from, ...beat.to]) expect(html, `${id}: ${el}`).toContain(`data-gepa-el="${el}"`);
-          revealed.add(beat.show);
+          named.push(...beat.from, ...beat.to);
+          if (beat.show) revealed.add(beat.show);
+        } else if (beat.kind === "run") {
+          expect(beat.reveal, id).toHaveLength(beat.on.length);
+          named.push(beat.runner, ...beat.on, ...beat.reveal);
+          for (const key of beat.reveal) revealed.add(key);
+        } else if (beat.kind === "rewrite") {
+          named.push(beat.pen, beat.from, beat.to);
+          revealed.add(beat.reveal);
+        } else if (beat.kind === "pulse") {
+          named.push(beat.el);
         } else if (beat.kind === "show") {
           revealed.add(beat.key);
         }
       }
+      for (const el of named) expect(html, `${id}: ${el}`).toContain(`data-gepa-el="${el}"`);
       expect([...revealed].sort(), id).toEqual([...(plan?.hide ?? [])].sort());
+      // The animation's first state changes must not run inside the effect that starts it.
+      expect(plan?.beats[0]?.kind, id).toBe("wait");
     }
   });
 });
