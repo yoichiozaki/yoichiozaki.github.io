@@ -17,6 +17,7 @@ import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
 import { AgentOptimizerEvolution } from "@/components/AgentOptimizerEvolution";
 import { AgentOptimizerBaselineFiles } from "@/components/AgentOptimizerBaselineFiles";
 import { AgentOptimizerIconLegend } from "@/components/AgentOptimizerIconLegend";
+import { AgentOptimizerSkipRule } from "@/components/AgentOptimizerSkipRule";
 import { GepaStep, GepaWalkthrough } from "@/components/GepaWalkthrough";
 import { ProseTable } from "@/components/ProseTable";
 import { remarkMermaid } from "@/lib/remark-mermaid";
@@ -238,6 +239,7 @@ function getMdxComponents(locale: string) {
     AgentOptimizerEvolution: () => <AgentOptimizerEvolution locale={locale} />,
     AgentOptimizerBaselineFiles: () => <AgentOptimizerBaselineFiles locale={locale} />,
     AgentOptimizerIconLegend: () => <AgentOptimizerIconLegend locale={locale} />,
+    AgentOptimizerSkipRule: () => <AgentOptimizerSkipRule locale={locale} />,
     GepaWalkthrough: ({ children }: { children: ReactNode }) => <GepaWalkthrough locale={locale}>{children}</GepaWalkthrough>,
     GepaStep,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,

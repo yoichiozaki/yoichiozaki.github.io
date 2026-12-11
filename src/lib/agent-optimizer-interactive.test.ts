@@ -4,7 +4,10 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ANIMATIONS, GEPA_STEPS, GepaFigure, GepaStep, GepaWalkthrough, paretoFrontier } from "@/components/GepaWalkthrough";
+import { beatParts } from "@/components/figure-motion";
 import { AgentOptimizerBaselineFiles, baselineEntries } from "@/components/AgentOptimizerBaselineFiles";
+import { leftOutByPosition, skipCases } from "@/components/AgentOptimizerSkipRule";
+import { AgentOptimizerSkipRuleView, skipPlan } from "@/components/AgentOptimizerSkipRuleView";
 
 const LOCALES = ["ja", "en"] as const;
 const article = (locale: string) =>
@@ -42,31 +45,36 @@ describe("GepaWalkthrough", () => {
     for (const [id, plan] of Object.entries(ANIMATIONS)) {
       const step = GEPA_STEPS.indexOf(id as (typeof GEPA_STEPS)[number]);
       const html = renderToStaticMarkup(createElement(GepaFigure, { lang: "ja", step }));
-      const named: string[] = [];
-      const revealed = new Set<string>();
+      const parts = (plan?.beats ?? []).map(beatParts);
       for (const beat of plan?.beats ?? []) {
-        if (beat.kind === "fly") {
-          expect(beat.to, id).toHaveLength(beat.from.length);
-          named.push(...beat.from, ...beat.to);
-          if (beat.show) revealed.add(beat.show);
-        } else if (beat.kind === "run") {
-          expect(beat.reveal, id).toHaveLength(beat.on.length);
-          named.push(beat.runner, ...beat.on, ...beat.reveal);
-          for (const key of beat.reveal) revealed.add(key);
-        } else if (beat.kind === "rewrite") {
-          named.push(beat.pen, beat.from, beat.to);
-          revealed.add(beat.reveal);
-        } else if (beat.kind === "pulse") {
-          named.push(beat.el);
-        } else if (beat.kind === "show") {
-          revealed.add(beat.key);
-        }
+        if (beat.kind === "fly") expect(beat.to, id).toHaveLength(beat.from.length);
+        if (beat.kind === "run") expect(beat.reveal, id).toHaveLength(beat.on.length);
       }
-      for (const el of named) expect(html, `${id}: ${el}`).toContain(`data-gepa-el="${el}"`);
-      expect([...revealed].sort(), id).toEqual([...(plan?.hide ?? [])].sort());
+      for (const el of parts.flatMap((p) => p.named)) expect(html, `${id}: ${el}`).toContain(`data-motion-el="${el}"`);
+      expect([...new Set(parts.flatMap((p) => p.revealed))].sort(), id).toEqual([...(plan?.hide ?? [])].sort());
       // The animation's first state changes must not run inside the effect that starts it.
       expect(plan?.beats[0]?.kind, id).toBe("wait");
     }
+  });
+});
+
+describe("AgentOptimizerSkipRule", () => {
+  it("explains every row a full evaluation left out by the positions its screening solved", () => {
+    const cases = skipCases();
+    expect(cases.map((c) => `${c.run}${c.candidate}`)).toEqual(["A1", "A2", "A3", "B1"]);
+    for (const c of cases) expect(leftOutByPosition(c.screening, c.evalSize), c.id).toEqual(c.skipped);
+  });
+
+  it("plays each case with elements the figure draws for it, and reveals everything it hides", () => {
+    for (const c of skipCases()) {
+      const plan = skipPlan(c);
+      const html = renderToStaticMarkup(createElement(AgentOptimizerSkipRuleView, { lang: "ja", cases: [c] }));
+      const parts = plan.beats.map(beatParts);
+      for (const el of parts.flatMap((p) => p.named)) expect(html, `${c.id}: ${el}`).toContain(`data-motion-el="${el}"`);
+      expect([...new Set(parts.flatMap((p) => p.revealed))].sort(), c.id).toEqual([...plan.hide].sort());
+      expect(plan.beats[0]?.kind, c.id).toBe("wait");
+    }
+    for (const locale of LOCALES) expect(article(locale)).toContain("<AgentOptimizerSkipRule />");
   });
 });
 

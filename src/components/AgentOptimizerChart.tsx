@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 import rawFigures from "@/data/agent-optimizer-anatomy-figures.json";
 import { DiagramIcon, type DiagramIconName } from "./DiagramIcon";
+import { TimelineReplay, type ReplaySegment } from "./TimelineReplay";
 
 /**
  * Charts for the agent-optimizer-anatomy post, drawn with plain HTML/SVG and Tailwind.
@@ -139,6 +140,20 @@ const candidateNumber = (name: string) => Number(name.split("_")[1]);
 /** Position of `value` on a track from `min` to `max`, as a CSS percentage. */
 const at = (value: number, max: number, min = 0) => `${((value - min) / (max - min)) * 100}%`;
 const width = (from: number, to: number, max: number, min = 0) => `${((to - from) / (max - min)) * 100}%`;
+
+/** Spans in time order, with the time before, between and after them filled, so that every moment of 0–end has a text. */
+export function coverTimeline(spans: ReplaySegment[], end: number, fill: { before: string; gap: string; after: string }): ReplaySegment[] {
+  const sorted = [...spans].sort((a, b) => a.from - b.from);
+  const out: ReplaySegment[] = [];
+  let cursor = 0;
+  for (const span of sorted) {
+    if (span.from > cursor) out.push({ from: cursor, to: span.from, text: out.length ? fill.gap : fill.before });
+    out.push(span);
+    cursor = Math.max(cursor, span.to);
+  }
+  if (cursor < end) out.push({ from: cursor, to: end, text: fill.after });
+  return out;
+}
 
 /* ── Colors (dark text stays readable on every fill, in both themes) ── */
 
@@ -483,6 +498,53 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
   const lastLabelled = Math.floor(T / 10) * 10;
   const acceptedRounds = childBatches.filter((b) => b.accepted).map((b) => b.round);
   const fullRows = full.map((b) => b.rows);
+
+  // What the API showed and what the agent received at each moment, for the replay under the chart.
+  const apiText = (state: StateSpan) => {
+    const n = candidateNumber(state.candidate);
+    if (state.status !== "evaluating") return ja ? `候補 ${n} を生成中` : `Generating candidate ${n}`;
+    if (state.candidate === "baseline") return ja ? "ベースラインを評価中" : "Evaluating the baseline";
+    return ja ? `候補 ${n} を評価中` : `Evaluating candidate ${n}`;
+  };
+  const requestText = (batch: Batch) => {
+    if (batch.kind === "full") {
+      const who = fullLabel(batch);
+      return ja ? `${who}${/\d$/.test(who) ? " " : ""}の全件評価：${batch.rows} 件を解く` : `${who}'s full evaluation: ${batch.rows} rows`;
+    }
+    if (batch.kind === "parent")
+      return ja ? `ラウンド ${batch.round}：親が ${batch.rows} 件を解く` : `Round ${batch.round}: the parent solves ${batch.rows} rows`;
+    const n = candidateNumber(batch.candidate ?? "");
+    return ja
+      ? `ラウンド ${batch.round}：子が ${batch.rows} 件を解く（このあと${batch.accepted ? `受理されて候補 ${n} に` : "不採用"}）`
+      : `Round ${batch.round}: the child solves ${batch.rows} rows (later ${batch.accepted ? `accepted as candidate ${n}` : "rejected"})`;
+  };
+  const quiet = ja ? "リクエストなし" : "No requests";
+  const lanes = [
+    {
+      label: ja ? "API から見える状態" : "What the API showed",
+      icon: "api" as const,
+      segments: coverTimeline(
+        states.map((state) => ({ from: state.start_min, to: state.end_min, text: apiText(state) })),
+        T,
+        { before: ja ? "ジョブを作った直後" : "Job just created", gap: "—", after: ja ? "ジョブが終わった" : "Job finished" },
+      ),
+    },
+    {
+      label: ja ? "エージェントが受けたリクエスト" : "Requests the agent received",
+      icon: "agent" as const,
+      segments: coverTimeline(
+        batches.map((batch) => ({ from: batch.start_min, to: batch.end_min, text: requestText(batch) })),
+        T,
+        { before: quiet, gap: quiet, after: quiet },
+      ),
+    },
+  ];
+  const byEnd = [...batches].sort((a, b) => a.end_min - b.end_min);
+  const counter = {
+    label: ja ? "応答を返したリクエスト" : "Requests answered",
+    total: batches.reduce((sum, b) => sum + b.rows, 0),
+    steps: byEnd.map((b, i) => ({ at: b.end_min, value: byEnd.slice(0, i + 1).reduce((sum, c) => sum + c.rows, 0) })),
+  };
   const summary =
     run === "run_a"
       ? ja
@@ -513,8 +575,22 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
           : `Minutes since the job was created (${clock(created)} UTC). Band edges are when polling the API first showed a state change. Bars run from the first request to the last response of each batch, as the agent logged them.`
       }
     >
-      <div className="overflow-x-auto">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[600px]" role="img" aria-label={summary}>
+      <TimelineReplay
+        lang={lang}
+        width={W}
+        height={H}
+        x0={X0}
+        x1={X1}
+        bottom={bandBottom + 4}
+        end={T}
+        unit="min"
+        duration={run === "run_a" ? 16000 : 10000}
+        minSpan={0.5}
+        minWidth={600}
+        lanes={lanes}
+        counter={counter}
+      >
+        <svg viewBox={`0 0 ${W} ${H}`} className="block w-full" role="img" aria-label={summary}>
           {states.map((state) => (
             <g key={`${state.candidate}-${state.status}`}>
               <rect
@@ -685,7 +761,7 @@ function RunTimeline({ lang, run }: { lang: Lang; run: "run_a" | "run_b" }) {
             </g>
           ))}
         </svg>
-      </div>
+      </TimelineReplay>
     </Figure>
   );
 }
@@ -1716,6 +1792,57 @@ function RoundSessions({ lang }: { lang: Lang }) {
     ? `ラウンド ${round} では、親、子、候補 ${n} の全件評価が、それぞれ別のプロセスで順に動いた。子のドラフト版ができてからプロセスが起動するまでに ${seconds(Math.round(sessions[1].process_start - sessions[1].version_created))} かかった。`
     : `In round ${round}, the parent, the child, and candidate ${n}'s full evaluation each ran in a process of its own, one after another. The child's process started ${seconds(Math.round(sessions[1].process_start - sessions[1].version_created))} after its draft version was created.`;
 
+  // What happened on the agent's side at each moment, for the replay under the chart.
+  const started = (s: Session) =>
+    s.kind === "parent"
+      ? ja
+        ? "親のプロセスが起動し、load_config() が Resolver から親（ベースライン）の設定を受け取る"
+        : "The parent's process starts; load_config() gets the parent's (baseline) configuration from the Resolver"
+      : s.kind === "child"
+        ? ja
+          ? "子のプロセスが起動し、load_config() が Resolver から子の設定を受け取る"
+          : "The child's process starts; load_config() gets the child's configuration from the Resolver"
+        : ja
+          ? `全件評価のために同じドラフト版で新しいプロセスが起動し、設定をもう一度受け取る`
+          : "A new process of the same draft version starts for the full evaluation and gets the configuration again";
+  const solving = (s: Session) =>
+    s.kind === "full"
+      ? ja
+        ? `候補 ${n} の全件評価：${s.requests} 件を解く`
+        : `Candidate ${n}'s full evaluation: ${s.requests} requests`
+      : ja
+        ? `${s.kind === "parent" ? "親" : "子"}が ${s.requests} 件を解く`
+        : `The ${s.kind} solves ${s.requests} requests`;
+  const replaySpans = sessions.flatMap((s) => [
+    ...(s.new_version
+      ? [
+          {
+            from: s.version_created,
+            to: s.process_start,
+            text: ja
+              ? `子の設定で動くドラフト版ができ、プロセスの起動を待つ（${seconds(Math.round(s.process_start - s.version_created))}）`
+              : `A draft version for the child's configuration exists; waiting for its process (${seconds(Math.round(s.process_start - s.version_created))})`,
+          },
+        ]
+      : []),
+    { from: s.process_start, to: s.first_request, text: started(s) },
+    { from: s.first_request, to: s.end, text: solving(s) },
+  ]);
+  const idle = ja ? "リクエストなし（この間の Agent Optimizer の動きは、エージェントからは見えない）" : "No requests (what Agent Optimizer does meanwhile is not visible from the agent)";
+  const replayLanes = [
+    {
+      label: ja ? "エージェントの側で起きたこと" : "On the agent's side",
+      icon: "agent" as const,
+      segments: coverTimeline(replaySpans, T, { before: idle, gap: idle, after: ja ? `ラウンド ${round} の終わり` : `End of round ${round}` }),
+    },
+  ];
+  const replayCounter = {
+    label: ja ? "応答を返したリクエスト" : "Requests answered",
+    total: sessions.reduce((sum, s) => sum + s.requests, 0),
+    steps: sessions.map((s, i) => ({ at: s.end, value: sessions.slice(0, i + 1).reduce((sum, c) => sum + c.requests, 0) })),
+  };
+  const arrivals = sessions.map((s, index) => ({ at: s.process_start, y: y(index) - 3 + BAR / 2, rewritten: s.kind !== "parent" }));
+
   return (
     <Figure
       caption={
@@ -1740,8 +1867,23 @@ function RoundSessions({ lang }: { lang: Lang }) {
           : `Seconds since the parent's process started. Across run A's ${stats.processes} processes, a new draft version took ${range(stats.new_version_to_process_s)} s to get a process (${stats.new_versions} times), a process took ${range(stats.process_to_first_request_s, 1)} s to get its first request, and a three-request batch took ${num(lang, stats.batch_s["3"].mean)} s on average. What Agent Optimizer does while no requests arrive is not visible from the agent.`
       }
     >
-      <div className="overflow-x-auto">
-        <svg viewBox={`0 0 ${W} ${H}`} className="w-full min-w-[600px]" role="img" aria-label={summary}>
+      <TimelineReplay
+        lang={lang}
+        width={W}
+        height={H}
+        x0={X0}
+        x1={X1}
+        bottom={axisY}
+        end={T}
+        unit="s"
+        duration={13000}
+        minSpan={36}
+        minWidth={600}
+        lanes={replayLanes}
+        counter={replayCounter}
+        arrivals={arrivals}
+      >
+        <svg viewBox={`0 0 ${W} ${H}`} className="block w-full" role="img" aria-label={summary}>
           {quiet.map((gap) => (
             <g key={`gap-${gap.from}`}>
               <rect x={x(gap.from)} y={top - 22} width={x(gap.to) - x(gap.from)} height={axisY - top + 22} className="fill-stone-400 opacity-15" />
@@ -1827,7 +1969,7 @@ function RoundSessions({ lang }: { lang: Lang }) {
             </g>
           ))}
         </svg>
-      </div>
+      </TimelineReplay>
     </Figure>
   );
 }
