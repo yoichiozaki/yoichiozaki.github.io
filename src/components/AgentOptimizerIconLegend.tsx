@@ -47,6 +47,7 @@ const GROUPS: Group[] = [
       ["code", { ja: "コード・関数", en: "Code, function" }],
       ["env", { ja: "環境変数", en: "Environment variable" }],
       ["version", { ja: "エージェントのバージョン", en: "Agent version" }],
+      ["commit", { ja: "コミット", en: "Commit" }],
     ],
   },
   {

@@ -30,6 +30,8 @@ Here is what I found, up front. The numbers come from the run where I specified 
 5. **What it costs.** The model cost was JPY 277, 12% above the ceiling returned by the estimation API (an API that returns a cost range before a job is created). The biggest item was scoring against the per-example criteria, which no estimate includes (chapter 7).
 6. **Whether the improvement holds on data the optimizer did not use.** On 25 held-out examples the optimizer never used, accuracy rose from 40% to 48%, but with so few examples the gain cannot be told apart from noise (chapter 8).
 
+Chapter 10 then works out, from what happened in the experiment and from azd's code, how to keep the optimized configuration under version control together with the agent's code.
+
 Statements from official material carry a citation. What I read in public source code and API definitions is introduced with "in the code", and my own inferences are hedged with "probably", "appears to", or "seems", to keep them apart from what I observed. For readers implementing a hosted agent, the details I read in the code and API definitions are collected in appendix A.
 
 > This reflects December 2026, using azd 1.40.1 with the `microsoft.foundry` extension 1.3.0 and the package `azure-ai-agentserver-optimization` 1.0.0b1. Agent Optimizer changes quickly, so the behavior described here may change with other versions.
@@ -775,7 +777,89 @@ Neither the agent's code nor the API responses showed the following.
 
 The reflector's input is not visible, but markers can partly show what it contained. It could see at least some of the queries used in that round's screening (section 4.6).
 
-## 10. Summary
+## 10. Versioning the optimized configuration with the code
+
+What Agent Optimizer gives back is a set of files: rewritten instructions, tool descriptions, and skills. The agent's code stays as it was. Even so, a candidate's score belongs to the combination of the code that ran during evaluation and that configuration. azd also rewrites files in the repository when you submit and, according to its code, when you apply and deploy. I therefore think the configuration should live in the same repository as the code, with a commit after each azd command, so that every score can be traced to its commit.
+
+### 10.1 A score belongs to the code and the configuration together
+
+The draft versions that solved rows during optimization were all copies of the deployed version 3 and ran its code (sections 6.2 and 10.2). Only the configuration they got from the resolver differed from candidate to candidate. A candidate's score is therefore the score of version 3's code running with that candidate's configuration, and it also depends on the versions of the dataset and the evaluators used for scoring.
+
+<ArchifyDiagram slug="agent-optimizer-anatomy" name="score-inputs" />
+
+The code also decides what the configuration does. The rewritten tool descriptions included concrete values from the screening rows (section 4.3); if the code renames a tool or changes its arguments or return values, those descriptions no longer match the tool. Skill bodies reach the model only if the code gives it a way to read them (appendix A.2), and the temperature is the model's default unless the code sets it (section 6.4). Once the code changes after an optimization, the candidates' scores cannot be taken at face value.
+
+### 10.2 A version records only the hash of a zip
+
+The definition of a Foundry agent version identified its code only by `code_configuration.content_hash`; nothing recorded which commit it was built from. When I downloaded a version's code with `azd ai agent code download`, the zip's SHA-256 equaled the `content_hash`. The files in the zip carried no modification times, so the hash presumably changes only when the files do.
+
+Comparing each zip with the commits that changed the agent's folder gave the following correspondence. "Same contents" means that every file git tracks was identical.
+
+| Version | Created (December 7, JST) | Commit with the same contents | Run that used it |
+|---|---|---|---|
+| 1 | 21:00 | 4731865 | — |
+| 2 | 21:33 | 39f8c96 | — |
+| 3 | 21:37 | 39f8c96 | Run A (its 10 draft versions had the same zip) |
+| 4 | 22:44 | ef304c9 | Run B (its 2 draft versions had the same zip) |
+
+azd built the zips from the files in the working folder, regardless of what git tracks. `obs.local.json`, a fallback settings file with the observation log destination that git ignores, was in every zip, and `.env.example`, which git tracks, was in none. Versions 2 and 3 came from the same commit, but I edited `obs.local.json` between them, so their `content_hash` values differ.
+
+Run A's scores therefore belong to the code of commit 39f8c96 and run B's to that of commit ef304c9. I could only tell after downloading the zips and comparing them.
+
+### 10.3 The same baseline existed in three forms
+
+I submitted run A at 21:39:46, two and a half minutes after deploying version 3. Once the job was accepted, azd rewrote `.agent_configs/baseline/metadata.yaml` in the repository (section 6.4). The CLI printed only `Baseline saved to …`, and `git diff` showed what had changed. I committed the rewritten file as it was, in ef304c9:
+
+```diff
+ model: gpt-4.1-mini
+-temperature: 0
+ instruction_file: instructions.md
+-tool_file: tools.json
+ skill_dir: skills
++tool_file: tools.json
+```
+
+Version 4, deployed for run B, has the same contents as this commit. This left what I called the baseline in three forms. The hashes the agent logged at startup, of the files in `.agent_configs` and of the configuration it loaded, show which form was where.
+
+| Where it was | Temperature | Description of the parameterless tool | Run that loaded it |
+|---|---|---|---|
+| `baseline/` in version 3's container (as written) | `0` | As written | None (run A's draft versions had it too, but took their configuration from the resolver) |
+| Run A's job baseline (the configuration the resolver returned) | None | "(no parameters)" appended | Run A |
+| `baseline/` in version 4's container (after the rewrite) | None | As written | Run B |
+
+All three have the same instructions, skills, and model, and run A's and run B's baselines differ only in the tool descriptions and schema (section 6.3). Comparing the two runs' baseline scores therefore also compares that difference.
+
+This was not the only file azd rewrote. `azd ai eval init` rewrote the whole of `azure.yaml` and dropped every comment (appendix B). Because I committed after every command, the diffs revealed both rewrites.
+
+Which job was submitted, on the other hand, is recorded locally only in the azd environment (`.azure/<env>/.env`, outside git). Given the job ID, the job itself provides the target version, the dataset versions, the evaluators, and the baseline configuration. I had fetched the jobs and candidates from the API and committed them under `data/raw/`, which is what made these comparisons possible.
+
+### 10.4 What azd does from apply to deploy
+
+The official recommendation for using a winning candidate is to bring its configuration into the project with `azd ai agent optimize apply`, review the local diff, and then run `azd deploy` ([run and configure](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/optimize-agent-targets)). `azd ai agent optimize deploy` can also deploy a candidate directly through the API, but the page warns that it does not change local files and that production should use the apply → deploy workflow.
+
+I did not apply or deploy any candidate. What follows is read from azd's code (`azure.ai.agents` 1.3.0, unchanged in 1.4.0).
+
+- **`apply`** writes the candidate's configuration to `.agent_configs/<candidate ID>/`; this `metadata.yaml` has no temperature field either. It adds `OPTIMIZATION_LOCAL_DIR` and `OPTIMIZATION_CANDIDATE_ID` to the service's environment variables in `azure.yaml` and records the candidate ID in the azd environment. The diff it prints covers only the instructions; for tools and skills, it points you to the two folders to compare. It takes the candidate from the last job recorded in the azd environment, so after you submit another job it cannot find the candidate until you set the job ID back ([quickstart](https://learn.microsoft.com/en-us/azure/foundry/agents/quickstarts/quickstart-optimize-hosted-agent)).
+- **`azd deploy`** creates a new version from the working folder. That version contains both the old `baseline/` and `<candidate ID>/`, and the agent reads `<candidate ID>/` as its environment variables direct. After the deployment, azd reports the candidate's promotion to the job and, if that succeeds, copies `<candidate ID>/` into `baseline/`. The old `baseline/` remains as `baseline_<job ID>/`, and the candidate ID is removed from the azd environment. According to a comment in the code, this is so that the next optimization starts from the deployed configuration. In other words, the repository's files change after the deployment.
+- **`optimize deploy`** copies the latest version's definition and creates a new version with the candidate's JSON in the environment variable `OPTIMIZATION_CONFIG`, the path the package's comment calls deprecated (appendix A.1). It changes neither the repository nor the azd environment, so the next submission still targets the previous version recorded in the azd environment. Deploying from the repository with `azd deploy` would then probably drop the candidate's configuration.
+
+Following each command through the repository, the azd environment, and Foundry gives the following picture.
+
+<AgentOptimizerVersionFlow />
+
+### 10.5 How to manage it: commit after every command
+
+From all this, I would manage the configuration as follows.
+
+1. **Commit all of `.agent_configs/`,** including the candidate folders and `baseline_<job ID>/`. If a candidate's folder is missing from a deployment, the agent only logs a warning and reads `baseline/` (appendix A.1).
+2. **Before optimizing, deploy from a clean commit and record which commit became which version.** A version keeps only the hash of its zip. Files that git ignores are uploaded too, so keep only the files you mean to ship in the folder you deploy.
+3. **Commit the rewritten `baseline/` right after submitting,** with the job ID and the target version in the commit message.
+4. **Bring a candidate in through a pull request.** After `apply`, review the diffs of `tools.json` and the skills as well as the instructions. Agent Optimizer gives no reasons for its changes (section 4.5), so put the job ID, the candidate ID, the scores, and the results on held-out data in the pull request.
+5. **Deploy with `apply` and `azd deploy`, then commit the `baseline/` that the deployment rewrote.** `optimize deploy` leaves nothing in the repository, so keep it for trials.
+6. **Evaluate again after changing the code.** After changing a tool's name, arguments, or return values, or the way the configuration is read, do not reuse the earlier scores.
+7. **Log a hash of the loaded configuration and the commit at startup.** My agent logged the configuration hash, which let me trace which process ran which candidate. It did not log the commit, so I had to download the zips and compare them.
+
+## 11. Summary
 
 Here is the figure from the introduction again, with the same layout, filled in with what the observations showed.
 
@@ -797,6 +881,7 @@ A few cautions follow for putting a hosted agent through Agent Optimizer.
 - Before comparing a candidate with the baseline by the Agent Optimizer score, check which rows each candidate's `results.json` covers. Here, three of the four candidates from runs A and B were evaluated on different rows from the baseline.
 - Check the improvement on rows the optimization did not use, with repeated runs. The Agent Optimizer score comes from the rows used to pick the winner.
 - The cost of longer prompts does not show up in the Agent Optimizer score. Measure the cost per run separately.
+- A candidate's score belongs to the combination of the code and the configuration at evaluation time. Keep the configuration in the same repository as the code, commit after each azd command, and record which commit each deployed version came from (chapter 10).
 
 The experiment's code, data, and collected raw data are in [agent-optimizer-anatomy](https://github.com/yoichiozaki/agent-optimizer-anatomy).
 

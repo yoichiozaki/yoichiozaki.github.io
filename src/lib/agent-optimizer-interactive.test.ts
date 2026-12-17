@@ -8,6 +8,7 @@ import { beatParts } from "@/components/figure-motion";
 import { AgentOptimizerBaselineFiles, baselineEntries } from "@/components/AgentOptimizerBaselineFiles";
 import { leftOutByPosition, skipCases } from "@/components/AgentOptimizerSkipRule";
 import { AgentOptimizerSkipRuleView, skipPlan } from "@/components/AgentOptimizerSkipRuleView";
+import { AgentOptimizerVersionFlow, FLOW_STEPS, flowPlan } from "@/components/AgentOptimizerVersionFlow";
 
 const LOCALES = ["ja", "en"] as const;
 const article = (locale: string) =>
@@ -101,5 +102,28 @@ describe("AgentOptimizerBaselineFiles", () => {
   it("keeps the temperature line that azd later removed", () => {
     const metadata = baselineEntries("ja").find((entry) => entry.kind === "file" && entry.path === "metadata.yaml");
     expect(metadata?.kind === "file" && metadata.content).toContain("temperature: 0");
+  });
+});
+
+describe("AgentOptimizerVersionFlow", () => {
+  it("acts out each step with rows the figure draws at that step, and reveals every change it holds back", () => {
+    FLOW_STEPS.forEach((step, index) => {
+      const plan = flowPlan(index);
+      const html = renderToStaticMarkup(createElement(AgentOptimizerVersionFlow, { locale: "ja", initialStep: index }));
+      const parts = plan.beats.map(beatParts);
+      for (const beat of plan.beats) if (beat.kind === "fly") expect(beat.to, step.id).toHaveLength(beat.from.length);
+      for (const el of parts.flatMap((p) => p.named)) expect(html, `${step.id}: ${el}`).toContain(`data-motion-el="${el}"`);
+      expect([...new Set(parts.flatMap((p) => p.revealed))].sort(), step.id).toEqual([...plan.hide].sort());
+      expect(plan.beats[0]?.kind, step.id).toBe("wait");
+      // A row appears once per step, and a changed row says what it looked like before.
+      expect(new Set(step.rows.map((row) => row.id)).size, step.id).toBe(step.rows.length);
+      for (const row of step.rows) if (row.change === "changed") expect(row.before, `${step.id}: ${row.id}`).toBeDefined();
+    });
+  });
+
+  it("marks only the submission and the deploy before it as observed", () => {
+    const observed = FLOW_STEPS.filter((step) => step.evidence.includes("observed")).map((step) => step.id);
+    expect(observed).toEqual(["before", "submit"]);
+    for (const locale of LOCALES) expect(article(locale)).toContain("<AgentOptimizerVersionFlow />");
   });
 });
