@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useSyncExternalStore, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { flushSync } from "react-dom";
 
 /**
- * Motion for the explanatory figures of the agent-optimizer-anatomy post.
+ * Motion for the explanatory figures of the agent-optimizer-anatomy and what-is-agentic posts.
  *
  * A figure names the elements that take part with data-motion-el and draws a layer above itself for copies of them.
  * A plan first hides some keys (the figure draws those parts as not there yet), then reveals them beat by beat:
@@ -389,4 +389,68 @@ export function useMotionPlan(
       layer.replaceChildren();
     };
   }, [plan, boxRef, layerRef, setHidden]);
+}
+
+/**
+ * Plays a step's plan when the reader moves forward onto the step; moving back shows the step as it ends. What the
+ * plan will reveal is hidden in the same render that draws the step, so nothing shows before it is acted out.
+ */
+export function useStepMotion(step: number, planOf: (step: number) => Plan | null | undefined) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const reducedMotion = useReducedMotion();
+  const [drawnStep, setDrawnStep] = useState(step);
+  const [plan, setPlan] = useState<Plan | null>(null);
+  const [hidden, setHidden] = useState(NOTHING);
+  const [stage, setStage] = useState<number | null>(null);
+
+  if (step !== drawnStep) {
+    const next = step > drawnStep && !reducedMotion ? (planOf(step) ?? null) : null;
+    setDrawnStep(step);
+    setPlan(next);
+    setHidden(next ? new Set(next.hide) : NOTHING);
+    setStage(next?.stage ?? null);
+  }
+
+  useMotionPlan(plan, boxRef, layerRef, setHidden, setStage);
+  return { boxRef, layerRef, hidden, stage };
+}
+
+/**
+ * Plays a plan the first time most of the figure is on screen, and again when `replay` is called. With reduced motion
+ * the figure stands as the plan leaves it and there is nothing to replay. `plan` must be the same object each render.
+ */
+export function usePlayOnView(plan: Plan) {
+  const figureRef = useRef<HTMLElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const reducedMotion = useReducedMotion();
+  const [playing, setPlaying] = useState<Plan | null>(null);
+  const [hidden, setHidden] = useState(NOTHING);
+  const played = useRef(false);
+  useMotionPlan(playing, boxRef, layerRef, setHidden);
+
+  const play = useCallback(() => {
+    played.current = true;
+    // A new object restarts the plan even when it is already playing.
+    setPlaying({ ...plan });
+    setHidden(new Set(plan.hide));
+  }, [plan]);
+
+  useEffect(() => {
+    const figure = figureRef.current;
+    if (!figure || reducedMotion || played.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting) || played.current) return;
+        observer.disconnect();
+        play();
+      },
+      { threshold: 0.6 },
+    );
+    observer.observe(figure);
+    return () => observer.disconnect();
+  }, [reducedMotion, play]);
+
+  return { figureRef, boxRef, layerRef, hidden, replay: reducedMotion ? null : play };
 }

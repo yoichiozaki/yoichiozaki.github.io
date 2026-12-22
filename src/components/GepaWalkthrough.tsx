@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ConfigIcon, ConfigSlot, ExampleIcon, FADE, PenIcon, ResultIcon } from "./figure-icons";
-import { NOTHING, names, useMotionPlan, useReducedMotion, type Beat, type Plan } from "./figure-motion";
+import { names, useStepMotion, type Beat, type Plan } from "./figure-motion";
+import { Walkthrough, WalkthroughStep } from "./scroll-walkthrough";
 
 /**
  * Scroll-driven walkthrough of GEPA's procedure (section 1.3 of agent-optimizer-anatomy).
@@ -681,24 +682,7 @@ export const ANIMATIONS: Partial<Record<GepaStepId, Plan>> = {
 /** The figure at one step. Exported for tests. */
 export function GepaFigure({ lang, step }: { lang: Lang; step: number }) {
   const t = TEXT[lang];
-  const boxRef = useRef<HTMLDivElement>(null);
-  const layerRef = useRef<HTMLDivElement>(null);
-  const reducedMotion = useReducedMotion();
-  const [drawnStep, setDrawnStep] = useState(step);
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [hidden, setHidden] = useState(NOTHING);
-  const [stage, setStage] = useState<number | null>(null);
-
-  // Moving forward onto a step with an animation hides what it will reveal, in the render that draws the step.
-  if (step !== drawnStep) {
-    const next = step > drawnStep && !reducedMotion ? (ANIMATIONS[GEPA_STEPS[step]] ?? null) : null;
-    setDrawnStep(step);
-    setPlan(next);
-    setHidden(next ? new Set(next.hide) : NOTHING);
-    setStage(next?.stage ?? null);
-  }
-
-  useMotionPlan(plan, boxRef, layerRef, setHidden, setStage);
+  const { boxRef, layerRef, hidden, stage } = useStepMotion(step, (i) => ANIMATIONS[GEPA_STEPS[i]]);
 
   return (
     <div ref={boxRef} role="img" aria-label={t.aria[step]} className="relative rounded-xl border border-border bg-background p-3 sm:p-4">
@@ -720,73 +704,15 @@ export function GepaFigure({ lang, step }: { lang: Lang; step: number }) {
 }
 
 /** One paragraph of the walkthrough; its prose comes from the MDX. */
-export function GepaStep({ id, children }: { id: GepaStepId; children?: ReactNode }) {
-  return (
-    <section
-      data-gepa-step={id}
-      className="group flex min-h-[58svh] items-start pt-3 lg:min-h-[78svh] lg:items-center lg:pt-0"
-    >
-      <div className="w-full rounded-xl border border-border bg-background px-4 opacity-50 transition-[opacity,border-color] duration-300 motion-reduce:transition-none group-aria-[current=step]:border-accent/70 group-aria-[current=step]:opacity-100 [&>p]:my-3 [&>p]:leading-relaxed">
-        {children}
-      </div>
-    </section>
-  );
+export function GepaStep(props: { id: GepaStepId; children?: ReactNode }) {
+  return <WalkthroughStep {...props} />;
 }
 
 export function GepaWalkthrough({ locale, children }: { locale: string; children?: ReactNode }) {
   const lang: Lang = locale === "en" ? "en" : "ja";
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState<GepaStepId>(GEPA_STEPS[0]);
-
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const sections = Array.from(root.querySelectorAll<HTMLElement>("[data-gepa-step]"));
-    const wide = window.matchMedia("(min-width: 1024px)");
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      // A step becomes current when it reaches mid-screen beside the figure, or just below the figure on phones.
-      const line = window.innerHeight * (wide.matches ? 0.5 : 0.72);
-      let index = 0;
-      sections.forEach((section, i) => {
-        if (section.getBoundingClientRect().top <= line) index = i;
-      });
-      sections.forEach((section, i) => {
-        if (i === index) section.setAttribute("aria-current", "step");
-        else section.removeAttribute("aria-current");
-      });
-      const id = sections[index]?.dataset.gepaStep;
-      if (id && (GEPA_STEPS as readonly string[]).includes(id)) setCurrent(id as GepaStepId);
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-    update();
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-    };
-  }, []);
-
   return (
-    <div
-      ref={rootRef}
-      className="relative left-1/2 my-10 -translate-x-1/2"
-      style={{ width: "max(100%, min(1080px, calc(100vw - 2rem)))" }}
-    >
-      <div className="lg:grid lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:gap-8">
-        <div className="not-prose sticky top-16 z-10 bg-background pb-2 pt-2 lg:order-2 lg:top-20 lg:self-start lg:bg-transparent lg:pb-0 lg:pt-0">
-          <GepaFigure lang={lang} step={GEPA_STEPS.indexOf(current)} />
-        </div>
-        <div className="lg:order-1">
-          {children}
-          <div aria-hidden className="h-[6svh] lg:h-[12svh]" />
-        </div>
-      </div>
-    </div>
+    <Walkthrough steps={GEPA_STEPS} figure={(step) => <GepaFigure lang={lang} step={step} />}>
+      {children}
+    </Walkthrough>
   );
 }

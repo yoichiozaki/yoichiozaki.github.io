@@ -37,7 +37,7 @@ describe("GepaWalkthrough", () => {
     const html = renderToStaticMarkup(
       createElement(GepaWalkthrough, { locale: "ja" }, createElement(GepaStep, { id: "split" }, "本文")),
     );
-    expect(html).toContain('data-gepa-step="split"');
+    expect(html).toContain('data-walkthrough-step="split"');
     expect(html).toContain("本文");
     expect(html).toContain('role="img"');
   });
