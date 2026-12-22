@@ -115,6 +115,7 @@ tags: ["Tag1", "Tag2"]
 - **Controls**: `src/components/interactive/StepPlayerControls.tsx` — Playback UI (progress bar, buttons, step dots)
 - **Example**: `src/components/interactive/GoRoutineVisualizer.tsx` — Go scheduler G/M/P demo (14 steps)
 - New components are registered in `src/app/[locale]/blog/[slug]/page.tsx` via `getMdxComponents()`
+- **Scroll-driven figures**: `src/components/scroll-walkthrough.tsx` (sticky figure beside `<WalkthroughStep>` paragraphs) + `src/components/figure-motion.ts` (icon animations); examples `GepaWalkthrough.tsx`, `AgenticRefundWalkthrough.tsx`
 
 ### Content Reviewer
 

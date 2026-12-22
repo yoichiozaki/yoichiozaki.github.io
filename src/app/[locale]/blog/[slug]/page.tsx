@@ -19,7 +19,11 @@ import { AgentOptimizerBaselineFiles } from "@/components/AgentOptimizerBaseline
 import { AgentOptimizerIconLegend } from "@/components/AgentOptimizerIconLegend";
 import { AgentOptimizerSkipRule } from "@/components/AgentOptimizerSkipRule";
 import { AgentOptimizerVersionFlow } from "@/components/AgentOptimizerVersionFlow";
+import { AgenticBoundaryWalkthrough } from "@/components/AgenticBoundaryWalkthrough";
+import { AgenticDetour, AgenticErrorsTogether } from "@/components/AgenticPlayFigures";
+import { AgenticRefundWalkthrough } from "@/components/AgenticRefundWalkthrough";
 import { GepaStep, GepaWalkthrough } from "@/components/GepaWalkthrough";
+import { WalkthroughStep } from "@/components/scroll-walkthrough";
 import { ProseTable } from "@/components/ProseTable";
 import { remarkMermaid } from "@/lib/remark-mermaid";
 import { SeattleVancouverMap } from "@/components/StorytellingMapLazy";
@@ -209,6 +213,8 @@ import {
   OntologyInterpretationMap,
   SemanticViewWalkthrough,
   JudgeGateSimulator,
+  BoundarySwapLab,
+  DelegationWidthLab,
   CapabilityLeverMap,
   SortKeyStrategyLab,
   GridPaginationVisualizer,
@@ -244,6 +250,15 @@ function getMdxComponents(locale: string) {
     AgentOptimizerVersionFlow: () => <AgentOptimizerVersionFlow locale={locale} />,
     GepaWalkthrough: ({ children }: { children: ReactNode }) => <GepaWalkthrough locale={locale}>{children}</GepaWalkthrough>,
     GepaStep,
+    AgenticRefundWalkthrough: ({ children }: { children: ReactNode }) => (
+      <AgenticRefundWalkthrough locale={locale}>{children}</AgenticRefundWalkthrough>
+    ),
+    AgenticBoundaryWalkthrough: ({ children }: { children: ReactNode }) => (
+      <AgenticBoundaryWalkthrough locale={locale}>{children}</AgenticBoundaryWalkthrough>
+    ),
+    WalkthroughStep,
+    AgenticDetour: () => <AgenticDetour locale={locale} />,
+    AgenticErrorsTogether: () => <AgenticErrorsTogether locale={locale} />,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,
     InteractiveDemo,
     GoRoutineVisualizer: () => <GoRoutineVisualizer locale={locale} />,
@@ -444,6 +459,8 @@ function getMdxComponents(locale: string) {
     OntologyInterpretationMap: () => <OntologyInterpretationMap locale={locale} />,
     SemanticViewWalkthrough: () => <SemanticViewWalkthrough locale={locale} />,
     JudgeGateSimulator: () => <JudgeGateSimulator locale={locale} />,
+    BoundarySwapLab: () => <BoundarySwapLab locale={locale} />,
+    DelegationWidthLab: () => <DelegationWidthLab locale={locale} />,
     CapabilityLeverMap: () => <CapabilityLeverMap locale={locale} />,
     SortKeyStrategyLab: () => <SortKeyStrategyLab locale={locale} />,
     GridPaginationVisualizer: () => <GridPaginationVisualizer locale={locale} />,

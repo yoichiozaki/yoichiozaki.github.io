@@ -227,6 +227,8 @@ export { MatchingTimeline } from "./MatchingTimeline";
 export { SchoolChoiceTradeoff } from "./SchoolChoiceTradeoff";
 export { OntologyInterpretationMap, SemanticViewWalkthrough } from "./OntologyLabs";
 export { JudgeGateSimulator } from "./JudgeGateSimulator";
+export { BoundarySwapLab } from "./BoundarySwapLab";
+export { DelegationWidthLab } from "./DelegationWidthLab";
 export { CapabilityLeverMap } from "./CapabilityLeverMap";
 export { SortKeyStrategyLab, GridPaginationVisualizer } from "./GridReorderLabs";
 export {

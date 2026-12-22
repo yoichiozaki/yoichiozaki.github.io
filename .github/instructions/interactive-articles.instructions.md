@@ -105,6 +105,25 @@ Optional prop: `label?: (step: number) => string` — shows step description tex
 
 Always pass `ariaLabels={stepPlayerAriaLabels(locale)}`. Without it, the buttons' accessible names fall back to English on Japanese pages.
 
+### Scroll-driven figures
+
+`Walkthrough` and `WalkthroughStep` (`src/components/scroll-walkthrough.tsx`) keep a figure in view beside the text and tell it which step the reader has reached. The prose stays in the MDX, one step per paragraph:
+
+```mdx
+<AgenticRefundWalkthrough>
+<WalkthroughStep id="request">
+
+Text of the step.
+
+</WalkthroughStep>
+</AgenticRefundWalkthrough>
+```
+
+- `src/components/figure-motion.ts` moves the icons. Name the elements with `data-motion-el`, describe the animation as a `Plan`, and play it with `useStepMotion` (when the reader reaches a step) or `usePlayOnView` (when the figure comes into view). With reduced motion, both show the finished state.
+- Draw things with `DiagramIcon` (`src/data/diagram-icons.json`) and `src/components/figure-icons.tsx`.
+- Export the step IDs, the figure, and the plans, and test them like `src/lib/what-is-agentic-article.test.ts`: the same IDs in both languages, every moved element drawn at its step, everything hidden revealed, and a `wait` as the first beat.
+- Examples: `GepaWalkthrough.tsx`, `AgenticRefundWalkthrough.tsx`, `AgenticBoundaryWalkthrough.tsx` (scroll-driven); `AgenticPlayFigures.tsx`, `AgentOptimizerSkipRuleView.tsx` (played on view).
+
 ## MDX Gotchas
 
 ### Always use language tags on code blocks
