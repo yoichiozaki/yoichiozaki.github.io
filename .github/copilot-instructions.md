@@ -23,7 +23,7 @@ src/components/               → Shared React components
 src/components/interactive/   → Interactive article components (client-side)
 src/lib/blog.ts               → Blog post loader (reads content/blog/{locale}/*.mdx)
 src/i18n/                     → Locale config & dictionary loader
-src/data/projects.ts          → Portfolio project data
+src/data/projects.ts          → Portfolio data (books and projects)
 src/data/article-videos.json  → Generated metadata for embedded explainer videos
 src/data/archify-diagrams/    → Generated metadata for Archify diagrams (one JSON per post)
 content/blog/{locale}/        → MDX blog posts (ja/, en/)
