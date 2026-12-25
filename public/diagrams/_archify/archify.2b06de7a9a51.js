@@ -101,6 +101,26 @@
     })();
 
     (function () {
+      var trigger = document.getElementById('btn-return');
+      if (!trigger) return;
+      // In a frame, such as a comparison snapshot or a hosted reader, closing
+      // could only navigate that frame, so the control stays hidden.
+      if (window.self !== window.top) {
+        trigger.hidden = true;
+        return;
+      }
+      // A reader who came from the target's site goes back, which keeps that
+      // page's scroll position; a direct visit or another referrer navigates.
+      trigger.addEventListener('click', function () {
+        var target = new URL(trigger.getAttribute('data-return-href'), location.href);
+        var cameFromTarget = false;
+        try { cameFromTarget = new URL(document.referrer).origin === target.origin; } catch (_) {}
+        if (cameFromTarget && history.length > 1) history.back();
+        else location.assign(target.href);
+      });
+    })();
+
+    (function () {
       var menu = document.getElementById('page-feedback-menu');
       if (!menu) return;
       var summary = menu.querySelector('summary');
@@ -179,25 +199,619 @@
 
       attachToolbarNavigation(
         document.querySelector('.toolbar'),
-        ':scope > .toolbar-group > button, :scope > .toolbar-group > .preset-wrap > #btn-preset, :scope > .analysis-entry, :scope > .export-wrap > #btn-export'
+        ':scope > .toolbar-group > button, :scope > .toolbar-group > .preset-wrap > #btn-preset, :scope > .analysis-entry, :scope > .export-wrap > #btn-export, :scope > #btn-return'
       );
-      attachToolbarNavigation(document.querySelector('.diagram-nav'), ':scope > button');
+      attachToolbarNavigation(document.querySelector('.diagram-nav'), ':scope > button, #direct-edit-bar > button');
       attachToolbarNavigation(document.querySelector('.rail-controls'), ':scope > button');
     })();
 
     /* ============================================================
-       Visual style try-on — one topology, four bundled presets.
+       Sketch Surface — deterministic, zero-dependency hand-drawn
+       decoration layer for sketch, pastel, playbook, and notebook
+       presets. Rewrites eligible edge paths in-place (preserving
+       focus/reach/route/lens/Share Card isolation, change-review
+       semantics, and WebM motion signals) and tears down losslessly
+       when switching back to classic/signal-flow/blueprint/editorial.
+       ============================================================ */
+    Archify.sketchSurface = (function () {
+      var NS = 'http://www.w3.org/2000/svg';
+      var TONES = ['frontend', 'backend', 'database', 'cloud', 'security', 'messagebus', 'external'];
+      var HACHURE_TONES = { backend: true, database: true, cloud: true, security: true };
+      var MAX_HACHURE_LINES = 140;
+      var CONFIGS = {
+        sketch: {
+          roughness: 1.05, edgeRoughness: 1.15, cornerRadius: 20,
+          doublePass: true, edgeDoublePass: true, rx: 11,
+          strokeW: 1.9, edgeW: 2.1, arrowStyle: 'open',
+          hachure: true,
+          softShadow: false, hardShadow: null, offsetFill: null, useInkOutline: false
+        },
+        pastel: {
+          roughness: 0.6, edgeRoughness: 0.72, cornerRadius: 22,
+          doublePass: false, edgeDoublePass: false, rx: 14,
+          strokeW: 2.0, edgeW: 2.2, arrowStyle: 'open-thick',
+          hachure: false,
+          softShadow: true, hardShadow: null, offsetFill: null, useInkOutline: false
+        },
+        playbook: {
+          roughness: 0.34, edgeRoughness: 0.3, cornerRadius: 18,
+          doublePass: false, edgeDoublePass: false, rx: 10,
+          strokeW: 2.0, edgeW: 2.25, arrowStyle: 'filled-bold',
+          hachure: false,
+          softShadow: false, hardShadow: { dx: 3.5, dy: 3.5 }, offsetFill: null, useInkOutline: true
+        },
+        notebook: {
+          roughness: 1.08, edgeRoughness: 1.02, cornerRadius: 16,
+          doublePass: true, edgeDoublePass: false, rx: 6,
+          strokeW: 1.75, edgeW: 1.95, arrowStyle: 'open',
+          hachure: false,
+          softShadow: false, hardShadow: { dx: 3, dy: 3 },
+          offsetFill: { dx: 1.6, dy: 1.6, opacity: 0.84 }, useInkOutline: true
+        }
+      };
+
+      var markerBackups = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+      function isHandDrawn(preset) {
+        return Object.prototype.hasOwnProperty.call(CONFIGS, preset);
+      }
+
+      function hashStr(str) {
+        var h = 2166136261 >>> 0;
+        for (var i = 0; i < str.length; i++) {
+          h ^= str.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+      }
+
+      function createRng(seed) {
+        var a = seed >>> 0;
+        return function () {
+          a = (a + 0x6D2B79F5) >>> 0;
+          var t = Math.imul(a ^ (a >>> 15), 1 | a);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+
+      function svgEl(tag, attrs) {
+        var n = document.createElementNS(NS, tag);
+        if (attrs) {
+          Object.keys(attrs).forEach(function (k) {
+            if (attrs[k] !== undefined && attrs[k] !== null) n.setAttribute(k, String(attrs[k]));
+          });
+        }
+        return n;
+      }
+
+      function roughRectPath(x, y, w, h, rx, rand, r) {
+        var rr = Math.min(rx, w / 3, h / 3);
+        function j(k) { return (rand() - 0.5) * r * (k || 1); }
+        return [
+          'M ' + (x + rr + j(0.6)).toFixed(1) + ' ' + (y + j(0.6)).toFixed(1),
+          'Q ' + (x + w * 0.5 + j(0.8)).toFixed(1) + ' ' + (y + j(1.1)).toFixed(1) + ', ' + (x + w - rr + j(0.6)).toFixed(1) + ' ' + (y + j(0.6)).toFixed(1),
+          'Q ' + (x + w + j(0.5)).toFixed(1) + ' ' + (y + j(0.5)).toFixed(1) + ', ' + (x + w + j(0.6)).toFixed(1) + ' ' + (y + rr + j(0.6)).toFixed(1),
+          'Q ' + (x + w + j(1.0)).toFixed(1) + ' ' + (y + h * 0.5 + j(0.7)).toFixed(1) + ', ' + (x + w + j(0.6)).toFixed(1) + ' ' + (y + h - rr + j(0.6)).toFixed(1),
+          'Q ' + (x + w + j(0.5)).toFixed(1) + ' ' + (y + h + j(0.5)).toFixed(1) + ', ' + (x + w - rr + j(0.6)).toFixed(1) + ' ' + (y + h + j(0.6)).toFixed(1),
+          'Q ' + (x + w * 0.5 + j(0.8)).toFixed(1) + ' ' + (y + h + j(1.1)).toFixed(1) + ', ' + (x + rr + j(0.6)).toFixed(1) + ' ' + (y + h + j(0.6)).toFixed(1),
+          'Q ' + (x + j(0.5)).toFixed(1) + ' ' + (y + h + j(0.5)).toFixed(1) + ', ' + (x + j(0.6)).toFixed(1) + ' ' + (y + h - rr + j(0.6)).toFixed(1),
+          'Q ' + (x + j(1.0)).toFixed(1) + ' ' + (y + h * 0.5 + j(0.7)).toFixed(1) + ', ' + (x + j(0.6)).toFixed(1) + ' ' + (y + rr + j(0.6)).toFixed(1),
+          'Q ' + (x + j(0.5)).toFixed(1) + ' ' + (y + j(0.5)).toFixed(1) + ', ' + (x + rr + j(0.8)).toFixed(1) + ' ' + (y + j(0.8)).toFixed(1)
+        ].join(' ');
+      }
+
+      function hachurePath(x, y, w, h, gap, rand) {
+        var segs = [];
+        var pad = 2.5, x0 = x + pad, y0 = y + pad, x1 = x + w - pad, y1 = y + h - pad;
+        var span = (x1 - x0) + (y1 - y0);
+        if (!Number.isFinite(span) || span <= gap) return '';
+        var step = Math.max(gap, span / MAX_HACHURE_LINES);
+        for (var d = step * 0.8; d < span && segs.length < MAX_HACHURE_LINES; d += step) {
+          var c = x0 + y0 + d;
+          var ax = x0, ay = c - x0;
+          if (ay > y1) { ay = y1; ax = c - y1; }
+          var bx = x1, by = c - x1;
+          if (by < y0) { by = y0; bx = c - y0; }
+          if (ax <= x1 && bx >= x0 && Math.hypot(bx - ax, by - ay) > 4) {
+            var j1 = (rand() - 0.5) * 1.15, j2 = (rand() - 0.5) * 1.15;
+            segs.push(
+              'M ' + (ax + j1 * 0.35).toFixed(1) + ' ' + (ay + j2 * 0.35).toFixed(1) +
+              ' Q ' + ((ax + bx) / 2 + j1).toFixed(1) + ' ' + ((ay + by) / 2 + j2).toFixed(1) + ', ' +
+              (bx + j1 * 0.35).toFixed(1) + ' ' + (by + j2 * 0.35).toFixed(1)
+            );
+          }
+        }
+        return segs.join(' ');
+      }
+
+      function organicPolyline(pts, cornerR, rand, roughness) {
+        if (pts.length < 2) return '';
+        function j(k) { return (rand() - 0.5) * roughness * (k || 1); }
+        function curveBetween(ax, ay, bx, by, isLast) {
+          var dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy);
+          if (len < 1) return '';
+          var nx = -dy / len, ny = dx / len;
+          var bow = (rand() - 0.5) * Math.min(roughness * 2.1, len * 0.045);
+          var c1x = ax + dx * 0.34 + nx * bow + j(0.65);
+          var c1y = ay + dy * 0.34 + ny * bow + j(0.65);
+          var c2x = ax + dx * 0.66 + nx * bow * 0.8 + j(0.65);
+          var c2y = ay + dy * 0.66 + ny * bow * 0.8 + j(0.65);
+          var ex = bx + (isLast ? 0 : j(0.3));
+          var ey = by + (isLast ? 0 : j(0.3));
+          return 'C ' + c1x.toFixed(1) + ' ' + c1y.toFixed(1) + ', ' + c2x.toFixed(1) + ' ' + c2y.toFixed(1) + ', ' + ex.toFixed(1) + ' ' + ey.toFixed(1);
+        }
+        if (pts.length === 2) {
+          return 'M ' + pts[0][0].toFixed(1) + ' ' + pts[0][1].toFixed(1) + ' ' +
+            curveBetween(pts[0][0], pts[0][1], pts[1][0], pts[1][1], true);
+        }
+        var d = 'M ' + pts[0][0].toFixed(1) + ' ' + pts[0][1].toFixed(1);
+        var prevX = pts[0][0], prevY = pts[0][1];
+        for (var i = 1; i < pts.length - 1; i++) {
+          var p0 = pts[i - 1], p1 = pts[i], p2 = pts[i + 1];
+          var v1x = p1[0] - p0[0], v1y = p1[1] - p0[1], l1 = Math.hypot(v1x, v1y);
+          var v2x = p2[0] - p1[0], v2y = p2[1] - p1[1], l2 = Math.hypot(v2x, v2y);
+          if (l1 < 0.5 || l2 < 0.5) continue;
+          var r = Math.min(cornerR, l1 * 0.42, l2 * 0.42);
+          var bx = p1[0] - (v1x / l1) * r, by = p1[1] - (v1y / l1) * r;
+          var ax = p1[0] + (v2x / l2) * r, ay = p1[1] + (v2y / l2) * r;
+          d += ' ' + curveBetween(prevX, prevY, bx, by, false);
+          d += ' Q ' + (p1[0] + j(0.75)).toFixed(1) + ' ' + (p1[1] + j(0.75)).toFixed(1) + ', ' + ax.toFixed(1) + ' ' + ay.toFixed(1);
+          prevX = ax; prevY = ay;
+        }
+        var last = pts[pts.length - 1];
+        d += ' ' + curveBetween(prevX, prevY, last[0], last[1], true);
+        return d;
+      }
+
+      function extractPathPoints(el) {
+        var rawD = el.getAttribute('d') || '';
+        // Multi-subpath paths (such as bundled ERD branches that deliberately omit
+        // a shared trunk section) must keep their authored subpath gaps intact.
+        if ((rawD.match(/[Mm]/g) || []).length > 1) return null;
+        var attr = el.getAttribute('data-composition-points');
+        if (attr) {
+          var pts = attr.split(';').map(function (pair) {
+            var p = pair.split(',').map(Number);
+            return p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) ? p : null;
+          }).filter(Boolean);
+          if (pts.length >= 2) return pts;
+        }
+        var m = /^\s*M\s*([-\d.]+)[,\s]+([-\d.]+)\s+L\s*([-\d.]+)[,\s]+([-\d.]+)\s*$/.exec(rawD);
+        if (m) return [[+m[1], +m[2]], [+m[3], +m[4]]];
+        return null;
+      }
+
+      function standardMarkerTone(marker) {
+        if (!marker || !marker.id || marker.id.indexOf('arrow') === -1) return null;
+        if (/change|added|removed|modified|delta/i.test(marker.id)) return null;
+        var child = marker.firstElementChild;
+        var cls = child ? (child.getAttribute('class') || '') : '';
+        if (/change/i.test(cls)) return null;
+        if (cls.indexOf('m-emphasis') >= 0) return 'emphasis';
+        if (cls.indexOf('m-security') >= 0) return 'security';
+        if (cls.indexOf('m-dashed') >= 0) return 'dashed';
+        if (cls.indexOf('m-default') >= 0 || cls === 'm-arrow' || /^arrow(?:-default)?$/i.test(marker.id)) return 'default';
+        return null;
+      }
+
+      function fitSketchPills(svg) {
+        Array.prototype.forEach.call(svg.querySelectorAll('rect.c-pill'), function (pill) {
+          var text = pill.nextElementSibling;
+          // A two-row pill takes its geometry from CSS, which already reserves the row.
+          if (pill.hasAttribute('data-read-pill')) return;
+          if (!text || text.tagName.toLowerCase() !== 'text' || text.hasAttribute('textLength')) return;
+          var saved = pill.getAttribute('data-sk-orig-pill');
+          if (saved) {
+            saved = saved.split(' ');
+            if (pill.getAttribute('x') !== saved[2] || pill.getAttribute('width') !== saved[3]) return;
+          }
+          var x = Number(saved ? saved[0] : pill.getAttribute('x'));
+          var width = Number(saved ? saved[1] : pill.getAttribute('width'));
+          var height = Number(pill.getAttribute('height'));
+          var textWidth = 0;
+          // Positioned spans share an anchor. The parent advance sums all rows.
+          var lines = text.querySelectorAll(':scope > tspan[x]');
+          try {
+            if (lines.length) lines.forEach(function (line) { textWidth = Math.max(textWidth, line.getComputedTextLength()); });
+            else textWidth = text.getComputedTextLength();
+          } catch (error) { return; }
+          if (![x, width, height, textWidth].every(Number.isFinite) || textWidth <= 0) return;
+          var need = Math.max(width, textWidth + 2 * Math.max(4, height / (lines.length || 1) * 0.4));
+          var fitX = (x + width / 2 - need / 2).toFixed(2);
+          var fitWidth = need.toFixed(2);
+          pill.setAttribute('data-sk-orig-pill', [saved ? saved[0] : pill.getAttribute('x'), saved ? saved[1] : pill.getAttribute('width'), fitX, fitWidth].join(' '));
+          pill.setAttribute('x', fitX);
+          pill.setAttribute('width', fitWidth);
+        });
+      }
+
+      function teardown(svg) {
+        if (!svg) return;
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-sketch-art]'), function (node) {
+          node.remove();
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('.sk-hide'), function (node) {
+          node.classList.remove('sk-hide');
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('.sk-edge'), function (node) {
+          node.classList.remove('sk-edge');
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-sk-orig-d]'), function (node) {
+          node.setAttribute('d', node.getAttribute('data-sk-orig-d'));
+          node.removeAttribute('data-sk-orig-d');
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-sk-orig-cx]'), function (node) {
+          node.setAttribute('cx', node.getAttribute('data-sk-orig-cx'));
+          node.setAttribute('cy', node.getAttribute('data-sk-orig-cy'));
+          node.removeAttribute('data-sk-orig-cx');
+          node.removeAttribute('data-sk-orig-cy');
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-sk-orig-pill]'), function (node) {
+          var saved = node.getAttribute('data-sk-orig-pill').split(' ');
+          // Leave a pill alone when something else resized it after the fit.
+          if (node.getAttribute('x') === saved[2] && node.getAttribute('width') === saved[3]) {
+            node.setAttribute('x', saved[0]);
+            node.setAttribute('width', saved[1]);
+          }
+          node.removeAttribute('data-sk-orig-pill');
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-sk-orig-refx]'), function (node) {
+          node.setAttribute('refX', node.getAttribute('data-sk-orig-refx'));
+          node.removeAttribute('data-sk-orig-refx');
+        });
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-sk-orig-sw]'), function (node) {
+          node.setAttribute('stroke-width', node.getAttribute('data-sk-orig-sw'));
+          node.removeAttribute('data-sk-orig-sw');
+        });
+        var backup = markerBackups && markerBackups.get(svg);
+        if (backup) {
+          Array.prototype.forEach.call(svg.querySelectorAll('defs marker'), function (m) {
+            var saved = backup[m.id];
+            if (!saved) return;
+            ['viewBox', 'markerWidth', 'markerHeight', 'refX', 'refY', 'markerUnits'].forEach(function (attr) {
+              if (saved.attrs[attr] === null) m.removeAttribute(attr);
+              else m.setAttribute(attr, saved.attrs[attr]);
+            });
+            m.innerHTML = saved.html;
+          });
+        }
+        svg.removeAttribute('data-sketch-rendered');
+      }
+
+      function applyToSvg(svg, preset, theme) {
+        if (!svg) return;
+        teardown(svg);
+        if (!isHandDrawn(preset)) return;
+
+        var cfg = CONFIGS[preset];
+        var activeTheme = theme || document.documentElement.getAttribute('data-theme') || 'dark';
+        var defs = svg.querySelector('defs');
+        if (!defs) {
+          defs = svgEl('defs', { 'data-sketch-art': '1' });
+          svg.insertBefore(defs, svg.firstChild);
+        }
+
+        // Back up original standard markers once per SVG for lossless teardown.
+        if (markerBackups && !markerBackups.has(svg)) {
+          var map = Object.create(null);
+          Array.prototype.forEach.call(svg.querySelectorAll('defs marker'), function (m) {
+            if (!m.id) return;
+            var attrs = {};
+            ['viewBox', 'markerWidth', 'markerHeight', 'refX', 'refY', 'markerUnits'].forEach(function (attr) {
+              attrs[attr] = m.getAttribute(attr);
+            });
+            map[m.id] = { attrs: attrs, html: m.innerHTML };
+          });
+          markerBackups.set(svg, map);
+        }
+
+        if (cfg.softShadow) {
+          var flt = svgEl('filter', { id: 'sk-soft-shadow', x: '-15%', y: '-15%', width: '130%', height: '140%', 'data-sketch-art': '1' });
+          flt.appendChild(svgEl('feDropShadow', {
+            dx: '0', dy: '3', stdDeviation: '3.2',
+            class: 'sk-soft-shadow-node'
+          }));
+          defs.appendChild(flt);
+        }
+
+        // 1. Hand-drawn arrowheads for standard semantic arrows only (change-review markers stay untouched)
+        Array.prototype.forEach.call(svg.querySelectorAll('defs marker'), function (m) {
+          var tone = standardMarkerTone(m);
+          if (!tone) return;
+          m.setAttribute('viewBox', '0 0 16 14');
+          m.setAttribute('markerWidth', '13');
+          m.setAttribute('markerHeight', '12');
+          m.setAttribute('refX', '13');
+          m.setAttribute('refY', '7');
+          m.setAttribute('markerUnits', 'userSpaceOnUse');
+          m.innerHTML = '';
+          if (cfg.arrowStyle === 'filled-bold') {
+            m.appendChild(svgEl('path', {
+              d: 'M 2.5 2.0 L 13.5 7 L 2.5 12.0 L 5.2 7 Z',
+              class: 'sk-m-' + tone,
+              'stroke-width': '1.2',
+              'stroke-linejoin': 'round'
+            }));
+          } else {
+            m.appendChild(svgEl('path', {
+              d: 'M 2.5 1.8 Q 8.0 4.3, 13.6 7.0 M 13.6 7.0 Q 8.0 9.6, 2.2 12.2',
+              class: 'sk-m-' + tone,
+              'stroke-width': cfg.arrowStyle === 'open-thick' ? '2.25' : '2.05',
+              'stroke-linecap': 'round',
+              'stroke-linejoin': 'round'
+            }));
+          }
+        });
+
+        // 2. Structural boundaries (regions, security groups, swimlanes)
+        var boundarySpecs = [
+          ['c-region', 'sk-region-fill', 'sk-region-stroke', '9 7', 16, 1.85],
+          ['c-security-group', 'sk-sg-fill', 'sk-sg-stroke', '8 6', 14, 1.75],
+          ['c-lane', 'sk-lane-fill', 'sk-lane-stroke', '7 6', 12, 1.35]
+        ];
+        boundarySpecs.forEach(function (spec) {
+          var cls = spec[0], fillCls = spec[1], strokeCls = spec[2], dash = spec[3], rx = spec[4], sw = spec[5];
+          Array.prototype.forEach.call(svg.querySelectorAll('rect.' + cls), function (rect, idx) {
+            if (rect.closest('[data-sketch-art]')) return;
+            if (rect.hasAttribute('data-change') || rect.hasAttribute('data-change-context') || rect.closest('[data-change], [data-change-context]')) return;
+            var x = parseFloat(rect.getAttribute('x') || '0');
+            var y = parseFloat(rect.getAttribute('y') || '0');
+            var w = parseFloat(rect.getAttribute('width') || '0');
+            var h = parseFloat(rect.getAttribute('height') || '0');
+            if (w < 24 || h < 24) return;
+            var rand = createRng(hashStr(preset + ':' + cls + ':' + x + ':' + y + ':' + idx));
+            var g = svgEl('g', { 'data-sketch-art': '1', 'pointer-events': 'none' });
+            g.appendChild(svgEl('rect', { x: x, y: y, width: w, height: h, rx: rx, ry: rx, class: 'sk-fill ' + fillCls }));
+            g.appendChild(svgEl('path', {
+              d: roughRectPath(x, y, w, h, rx, rand, Math.max(0.4, cfg.roughness)),
+              'stroke-width': sw,
+              'stroke-dasharray': dash,
+              class: 'sk-stroke ' + strokeCls
+            }));
+            rect.classList.add('sk-hide');
+            rect.parentNode.insertBefore(g, rect.nextSibling);
+          });
+        });
+
+        // 3. Nodes (supports standard boxes, ERD/Class tables, Tree cards, Timeline/Waterfall items)
+        var clipSeq = 0;
+        Array.prototype.forEach.call(svg.querySelectorAll('g[data-node-id]'), function (nodeG) {
+          if (nodeG.hasAttribute('data-change') || nodeG.hasAttribute('data-change-context') || nodeG.closest('[data-change], [data-change-context]')) return;
+          if (nodeG.hasAttribute('data-waterfall-start')) return;
+          var rawKind = nodeG.getAttribute('data-node-kind') || '';
+          var shapeRect = (TONES.indexOf(rawKind) >= 0 && nodeG.querySelector(':scope > rect.c-' + rawKind)) ||
+            nodeG.querySelector(':scope > rect:not(.c-mask):not([data-tree-stack])');
+          if (!shapeRect) return;
+          if (shapeRect.classList.contains('wf-open') || shapeRect.classList.contains('wf-span') || shapeRect.classList.contains('wf-solid')) return;
+          var kind = '';
+          for (var ti = 0; ti < TONES.length; ti++) {
+            if (shapeRect.classList.contains('c-' + TONES[ti])) { kind = TONES[ti]; break; }
+          }
+          if (!kind) kind = TONES.indexOf(rawKind) >= 0 ? rawKind : 'external';
+          var x = parseFloat(shapeRect.getAttribute('x') || '0');
+          var y = parseFloat(shapeRect.getAttribute('y') || '0');
+          var w = parseFloat(shapeRect.getAttribute('width') || '0');
+          var h = parseFloat(shapeRect.getAttribute('height') || '0');
+          if (w < 10 || h < 10) return;
+
+          // Badge geometry belongs to the icon, not a table compartment.
+          var isStructuredCard = !nodeG.hasAttribute('data-node-card') &&
+            (Boolean(nodeG.querySelector('line')) || nodeG.querySelectorAll('rect:not(.c-mask)').length > 1);
+          var id = nodeG.getAttribute('data-node-id') || (x + ',' + y);
+          var rand = createRng(hashStr(preset + ':node:' + id + ':' + Math.round(w) + ':' + Math.round(h)));
+          var rx = Math.min(cfg.rx, Math.max(4, Math.round(h * 0.22)));
+          var strokeColor = (cfg.useInkOutline && kind !== 'security')
+            ? 'var(--sketch-ink, var(--text))'
+            : 'var(--' + kind + '-stroke)';
+          var fillColor = 'var(--' + kind + '-fill)';
+
+          var g = svgEl('g', { 'data-sketch-art': '1', 'pointer-events': 'none' });
+          if (cfg.hardShadow && h >= 18) {
+            g.appendChild(svgEl('rect', {
+              x: x + cfg.hardShadow.dx, y: y + cfg.hardShadow.dy,
+              width: w, height: h, rx: rx, ry: rx,
+              class: 'sk-shadow'
+            }));
+          }
+
+          var fx = cfg.offsetFill ? x + cfg.offsetFill.dx : x;
+          var fy = cfg.offsetFill ? y + cfg.offsetFill.dy : y;
+          var eligibleForHachure = cfg.hachure && !isStructuredCard && h >= 24;
+
+          if (eligibleForHachure) {
+            var isPrimaryHachure = Boolean(HACHURE_TONES[kind]);
+            var cid = 'sk-clip-' + (++clipSeq);
+            var cp = svgEl('clipPath', { id: cid, 'data-sketch-art': '1' });
+            cp.appendChild(svgEl('rect', { x: fx, y: fy, width: w, height: h, rx: rx, ry: rx }));
+            defs.appendChild(cp);
+            g.appendChild(svgEl('rect', {
+              x: fx, y: fy, width: w, height: h, rx: rx, ry: rx,
+              fill: fillColor,
+              class: isPrimaryHachure ? 'sk-fill sk-fill-hachured' : 'sk-fill sk-fill-hachured-extra'
+            }));
+            var hachureD = hachurePath(fx, fy, w, h, 8.5, rand);
+            if (hachureD) {
+              g.appendChild(svgEl('path', {
+                d: hachureD,
+                stroke: 'var(--' + kind + '-stroke)',
+                'stroke-width': '1.05',
+                'clip-path': 'url(#' + cid + ')',
+                class: isPrimaryHachure ? 'sk-hachure' : 'sk-hachure sk-hachure-extra'
+              }));
+            }
+          } else {
+            var fillAttrs = {
+              x: fx, y: fy, width: w, height: h, rx: rx, ry: rx,
+              fill: fillColor,
+              class: 'sk-fill'
+            };
+            if (cfg.offsetFill) fillAttrs.opacity = cfg.offsetFill.opacity;
+            if (cfg.softShadow) fillAttrs.filter = 'url(#sk-soft-shadow)';
+            g.appendChild(svgEl('rect', fillAttrs));
+          }
+
+          g.appendChild(svgEl('path', {
+            d: roughRectPath(x, y, w, h, rx, rand, cfg.roughness),
+            stroke: strokeColor,
+            'stroke-width': h < 22 ? Math.min(1.5, cfg.strokeW) : cfg.strokeW,
+            class: 'sk-stroke sk-outline'
+          }));
+          if (cfg.doublePass && h >= 22) {
+            g.appendChild(svgEl('path', {
+              d: roughRectPath(x, y, w, h, rx, rand, cfg.roughness * 1.25),
+              stroke: strokeColor,
+              'stroke-width': (cfg.strokeW * 0.48).toFixed(2),
+              opacity: '0.48',
+              class: 'sk-stroke'
+            }));
+          }
+
+          shapeRect.classList.add('sk-hide');
+          shapeRect.parentNode.insertBefore(g, shapeRect.nextSibling);
+        });
+
+        // 4. Edges — rewrite eligible <path> geometry in-place so focus/reach/route/lens,
+        //    Share Cards, change-review styles, and WebM motion signals stay 100% native.
+        Array.prototype.forEach.call(svg.querySelectorAll('path'), function (edge, idx) {
+          if (edge.closest('[data-sketch-art]') || edge.hasAttribute('data-ambient-flow-overlay')) return;
+          if (edge.classList.contains('phase-rule') || edge.classList.contains('c-lane-rule')) return;
+          if (edge.getAttribute('stroke-width') === '0.8' && edge.getAttribute('stroke-dasharray') === '3,7') return;
+          var isEdge = edge.classList.contains('a-default') || edge.classList.contains('a-emphasis') ||
+            edge.classList.contains('a-security') || edge.classList.contains('a-dashed') ||
+            edge.classList.contains('tree-edge');
+          if (!isEdge) return;
+          if (!edge.hasAttribute('data-edge-from') && !edge.closest('[data-edge-from]') && !edge.classList.contains('tree-edge')) return;
+
+          edge.classList.add('sk-edge');
+          var isChangeEdge = edge.hasAttribute('data-change') || Boolean(edge.closest('[data-change]'));
+          // Scale authored stroke-width proportionally so thinner/thicker links retain
+          // their relative hierarchy instead of flattening to one fixed width.
+          var origSw = edge.getAttribute('stroke-width');
+          if (origSw && !isChangeEdge && !edge.hasAttribute('data-emphasis')) {
+            var swNum = parseFloat(origSw);
+            if (Number.isFinite(swNum) && swNum > 0) {
+              edge.setAttribute('data-sk-orig-sw', origSw);
+              edge.setAttribute('stroke-width', (swNum * (cfg.edgeW / 1.4)).toFixed(2));
+            }
+          }
+          // Shared class-hierarchy buses reverse their path and use marker-start;
+          // explicit straight routes must preserve their single direct segment.
+          // A connector departure port dot is the only marker-start that keeps
+          // the hand-drawn pass.
+          var startMarker = edge.getAttribute('marker-start');
+          if ((startMarker && !/#edge-port-/.test(startMarker)) || edge.getAttribute('data-composition-route') === 'straight') return;
+          var pts = extractPathPoints(edge);
+          if (!pts) return;
+
+          var rawD = edge.getAttribute('d') || '';
+          var rand = createRng(hashStr(preset + ':edge:' + idx + ':' + (edge.getAttribute('data-edge-id') || '')));
+          var d1 = organicPolyline(pts, cfg.cornerRadius, rand, cfg.edgeRoughness);
+          if (!d1) return;
+
+          edge.setAttribute('data-sk-orig-d', rawD);
+          edge.setAttribute('d', d1);
+
+          var computedDash = typeof getComputedStyle === 'function' ? getComputedStyle(edge).strokeDasharray : 'none';
+          var isDashedEdge = Boolean(edge.getAttribute('stroke-dasharray')) ||
+            (computedDash && computedDash !== 'none') ||
+            edge.classList.contains('cl-dashed') ||
+            edge.classList.contains('a-security') || edge.classList.contains('a-dashed');
+          // A direct line-style override wins over the original semantic
+          // class, including on a detached, theme-locked export clone.
+          if (edge.style.strokeDasharray) isDashedEdge = edge.style.strokeDasharray !== 'none';
+          var isTreeBranch = edge.classList.contains('tree-edge') || edge.hasAttribute('data-tree-ancestors');
+          if (cfg.edgeDoublePass && !isChangeEdge && !isDashedEdge && !isTreeBranch) {
+            var suffix = edge.classList.contains('a-emphasis') ? 'emphasis' : 'default';
+            var d2 = organicPolyline(pts, cfg.cornerRadius, rand, cfg.edgeRoughness * 1.32);
+            if (d2) {
+              var pass2 = svgEl('path', {
+                d: d2,
+                'stroke-width': (cfg.edgeW * 0.45).toFixed(2),
+                opacity: '0.4',
+                class: 'sk-stroke sk-edge-' + suffix,
+                'data-sketch-art': '1',
+                'data-sketch-edge-pass': '1',
+                'pointer-events': 'none'
+              });
+              edge.parentNode.insertBefore(pass2, edge.nextSibling);
+            }
+          }
+        });
+
+        // Connector junction dots mark where a branch leaves its shared stem.
+        // The hand-drawn corners are wider, so re-seat each dot on the stem.
+        Array.prototype.forEach.call(svg.querySelectorAll('circle[data-junction-vertex]'), function (dot) {
+          var vertex = (dot.getAttribute('data-junction-vertex') || '').split(' ').map(Number);
+          var back = (dot.getAttribute('data-junction-back') || '').split(' ').map(Number);
+          var limit = Number(dot.getAttribute('data-junction-limit'));
+          if (vertex.length !== 2 || back.length !== 2 || !vertex.concat(back).every(Number.isFinite) || !Number.isFinite(limit)) return;
+          var r = Math.min(cfg.cornerRadius, limit * 0.42);
+          dot.setAttribute('data-sk-orig-cx', dot.getAttribute('cx'));
+          dot.setAttribute('data-sk-orig-cy', dot.getAttribute('cy'));
+          dot.setAttribute('cx', (vertex[0] - back[0] * r).toFixed(2));
+          dot.setAttribute('cy', (vertex[1] - back[1] * r).toFixed(2));
+        });
+
+        // Hand-drawn type runs wider than the renderer's measured label, so
+        // widen each connector pill to keep its outline clear of the text.
+        fitSketchPills(svg);
+        if (document.fonts && document.fonts.status !== 'loaded') {
+          var rendered = preset + ':' + activeTheme;
+          document.fonts.ready.then(function () {
+            if (svg.getAttribute('data-sketch-rendered') === rendered) fitSketchPills(svg);
+          }).catch(function () {});
+        }
+
+        // A hard card shadow would cover the departure dot, so move the dot
+        // outward along the departure by the shadow offset.
+        if (cfg.hardShadow) {
+          Array.prototype.forEach.call(svg.querySelectorAll('marker[data-connector-port]'), function (marker) {
+            var refX = Number(marker.getAttribute('refX'));
+            if (!Number.isFinite(refX)) return;
+            marker.setAttribute('data-sk-orig-refx', marker.getAttribute('refX'));
+            marker.setAttribute('refX', String(refX - Math.max(cfg.hardShadow.dx, cfg.hardShadow.dy)));
+          });
+        }
+
+        svg.setAttribute('data-sketch-rendered', preset + ':' + activeTheme);
+      }
+
+      function sync() {
+        var svg = document.querySelector('.diagram-container svg');
+        if (!svg) return;
+        var preset = document.documentElement.getAttribute('data-preset') || 'classic';
+        var theme = document.documentElement.getAttribute('data-theme') || 'dark';
+        applyToSvg(svg, preset, theme);
+      }
+
+      return { tones: TONES.slice(), isHandDrawn: isHandDrawn, applyToSvg: applyToSvg, teardown: teardown, sync: sync };
+    })();
+
+
+    function syncSketchSurface() {
+      if (Archify.directEdit) Archify.directEdit.syncSurface();
+      else if (Archify.sketchSurface) Archify.sketchSurface.sync();
+    }
+
+    /* ============================================================
+       Visual style try-on — one topology, eight bundled presets
+       (four technical/editorial, four hand-drawn/illustrated).
        The reader's choice is intentionally session-only: it updates the
        live page and canonical SVG together, but never rewrites the source,
        URL, or a later diagram's authored default.
        ============================================================ */
     Archify.preset = (function () {
-      var PRESETS = ['classic', 'signal-flow', 'blueprint', 'editorial'];
+      var PRESETS = ['classic', 'signal-flow', 'blueprint', 'editorial', 'sketch', 'pastel', 'playbook', 'notebook'];
       var LABELS = {
         classic: viewerText('viewer.preset.classic.short'),
         'signal-flow': viewerText('viewer.preset.flow.short'),
         blueprint: viewerText('viewer.preset.blueprint'),
-        editorial: viewerText('viewer.preset.editorial')
+        editorial: viewerText('viewer.preset.editorial'),
+        sketch: viewerText('viewer.preset.sketch'),
+        pastel: viewerText('viewer.preset.pastel'),
+        playbook: viewerText('viewer.preset.playbook'),
+        notebook: viewerText('viewer.preset.notebook')
       };
       var html = document.documentElement;
       var svg = document.querySelector('.diagram-container svg');
@@ -231,6 +845,7 @@
           var selected = option.getAttribute('data-preset-value') === preset;
           option.setAttribute('aria-checked', String(selected));
         });
+        syncSketchSurface();
         return true;
       }
       function cycle() { return apply(nextAfter(current())); }
@@ -255,6 +870,7 @@
       }
 
       apply(authored);
+      syncSketchSurface();
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
         if (isOpen()) close(false);
@@ -342,6 +958,7 @@
         html.setAttribute('data-theme', theme);
         label.textContent = viewerText(theme === 'dark' ? 'viewer.theme.dark' : 'viewer.theme.light');
         btn.setAttribute('aria-pressed', theme === 'light' ? 'true' : 'false');
+        syncSketchSurface();
       }
 
       function toggle() {
@@ -369,7 +986,7 @@
     })();
 
     /* ============================================================
-       Export — Share Card / PNG / JPEG / WebP / SVG / WebM and clipboard
+       Export — Share Card / PNG / JPEG / WebP / SVG / Excalidraw / WebM and clipboard
 
        Raster exports are always rendered at 4x source resolution for
        maximum sharpness. The trick: we set the serialized SVG's
@@ -428,7 +1045,7 @@
           anchor.setAttribute('href', anchor.getAttribute('data-archify-authored-href'));
           anchor.removeAttribute('data-archify-authored-href');
         });
-        Array.prototype.forEach.call(clone.querySelectorAll('[data-ambient-flow-overlay]'), function (el) {
+        Array.prototype.forEach.call(clone.querySelectorAll('[data-ambient-flow-overlay], [data-edit-overlay]'), function (el) {
           el.remove();
         });
         // Route interaction rewrites CSS declarations through CSSOM. Normalize
@@ -781,6 +1398,56 @@
             edgeMatches.reduce(function (count, match) { return count + match.elements.length; }, 0);
       }
 
+      // Only the export grows. Keep the reader's viewBox and all diagram
+      // coordinates intact, including the origin of auto-cropped diagrams.
+      function exportBounds(svg, clone) {
+        var vb = svg.viewBox.baseVal;
+        var seen = new Set();
+        var y = vb.y + vb.height;
+        var width = Math.max(vb.width, 320);
+        var measure;
+        svg.querySelectorAll('[data-node-id][data-node-detail],[data-edge-key][data-edge-detail]').forEach(function (item) {
+          var node = item.hasAttribute('data-node-id');
+          var prefix = node ? 'data-node-' : 'data-edge-';
+          var key = item.getAttribute(prefix + (node ? 'id' : 'key'));
+          if (seen.has(prefix + key)) return;
+          seen.add(prefix + key);
+          if (!measure) {
+            measure = document.createElement('canvas').getContext('2d');
+            measure.font = '13px ' + getComputedStyle(svg).fontFamily;
+          }
+          var identity = node ? key : (item.getAttribute('data-edge-id') || '#' + (Number(key) + 1)) +
+            ' · ' + item.getAttribute('data-edge-from') + ' → ' + item.getAttribute('data-edge-to');
+          var claim = [identity, item.getAttribute(prefix + 'label'), item.getAttribute(prefix + 'detail')].filter(Boolean).join(' — ');
+          y += 8;
+          function addLine(line) {
+            y += 19;
+            if (!clone) return;
+            var text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            text.setAttribute('x', vb.x + 16);
+            text.setAttribute('y', y);
+            text.style.cssText = 'white-space:pre;font-size:13px;fill:var(--text)';
+            text.textContent = line;
+            clone.appendChild(text);
+          }
+          (seen.size + '. ' + claim).split(/\r?\n/).forEach(function (paragraph) {
+            var line = '';
+            Array.from(paragraph).forEach(function (glyph) {
+              if (line && measure.measureText(line + glyph).width > width - 40) {
+                addLine(line);
+                line = '';
+              }
+              line += glyph;
+            });
+            addLine(line);
+          });
+        });
+        if (!seen.size) return vb;
+        var height = y + 16 - vb.y;
+        if (clone) clone.setAttribute('viewBox', [vb.x, vb.y, width, height].join(' '));
+        return { x: vb.x, y: vb.y, width: width, height: height };
+      }
+
       function serializeSvg(scale, opts) {
         // scale: multiplier (integer unless the figure is oversized) for intrinsic SVG pixel dimensions used by
         // the raster path. Defaults to 1 (natural size) for SVG download.
@@ -803,7 +1470,7 @@
 
         var canonicalStateClean = cleanExportClone(clone);
 
-        var vb = svg.viewBox.baseVal;
+        var vb = exportBounds(svg, clone);
         var finiteSvgDimensions = Number.isFinite(vb.x) && Number.isFinite(vb.y) &&
           Number.isFinite(vb.width) && Number.isFinite(vb.height) && vb.width > 0 && vb.height > 0;
         var routeStateClean = opts.routeSnapshot
@@ -840,7 +1507,7 @@
               }
               if (rule.type !== 1) return; // plain style rules only
               var sel = rule.selectorText || '';
-              if (/(^|,)\s*(svg|:root|\[data-theme|\[data-preset|\.c-|\.t-|\.a-|\.m-)/.test(sel)) {
+              if (/(^|,)\s*(svg|:root|\[data-theme|\[data-preset|\.c-|\.t-|\.a-|\.m-|\.sk-)/.test(sel)) {
                 out.push(rule.cssText);
               } else if (opts.figure && sel.indexOf('.diagram-container > svg') !== -1) {
                 // Figures look like the Viewer canvas: keep its preset/theme paint
@@ -948,23 +1615,29 @@
             hostStyle + "\n" +
             ":root, svg { " + vars + " }\n";
 
-          if (requestedTheme) clone.setAttribute('data-theme', lockedTheme);
+          if (requestedTheme) {
+            clone.setAttribute('data-theme', lockedTheme);
+            var activePreset = document.documentElement.getAttribute('data-preset') || 'classic';
+            if (Archify.sketchSurface && Archify.sketchSurface.isHandDrawn(activePreset)) {
+              Archify.sketchSurface.applyToSvg(clone, activePreset, lockedTheme);
+            }
+          }
           bgRect.setAttribute('fill', (resolvedTheme ? resolvedTheme.background : computed.getPropertyValue('--bg').trim()) || '#ffffff');
         }
 
         if (opts.routeSnapshot) {
           style.textContent += "\nsvg[data-share-route] [data-node-id], svg[data-share-route] [data-edge-from], svg[data-share-route] [data-graph-role=\"automatic-crossover-underlay\"] { opacity: 0.18; }\n" +
             "svg[data-share-route] [data-share-route-match], svg[data-share-route] [data-graph-role=\"automatic-crossover\"]:has(> [data-share-route-match]) > [data-graph-role=\"automatic-crossover-underlay\"] { opacity: 1; }\n" +
-            "svg[data-share-route] [data-share-route-start] > :is(rect, circle, polygon):not(.c-mask) { stroke-width: 3; stroke-dasharray: 5 3; }\n" +
-            "svg[data-share-route] [data-share-route-middle] > :is(rect, circle, polygon):not(.c-mask) { stroke-width: 2.2; }\n" +
-            "svg[data-share-route] [data-share-route-end] > :is(rect, circle, polygon):not(.c-mask) { stroke-width: 3.4; stroke-dasharray: 1 0; }\n";
+            "svg[data-share-route] [data-share-route-start] > :is(rect, circle, polygon):not(.c-mask), svg[data-share-route] [data-share-route-start] > [data-sketch-art] > path.sk-outline { stroke-width: 3; stroke-dasharray: 5 3; }\n" +
+            "svg[data-share-route] [data-share-route-middle] > :is(rect, circle, polygon):not(.c-mask), svg[data-share-route] [data-share-route-middle] > [data-sketch-art] > path.sk-outline { stroke-width: 2.2; }\n" +
+            "svg[data-share-route] [data-share-route-end] > :is(rect, circle, polygon):not(.c-mask), svg[data-share-route] [data-share-route-end] > [data-sketch-art] > path.sk-outline { stroke-width: 3.4; stroke-dasharray: 1 0; }\n";
         }
         if (opts.reachSnapshot) {
           style.textContent += "\nsvg[data-share-reach] [data-node-id], svg[data-share-reach] [data-edge-from], svg[data-share-reach] [data-graph-role=\"automatic-crossover-underlay\"] { opacity: 0.14; }\n" +
             "svg[data-share-reach] [data-share-reach-match], svg[data-share-reach] [data-graph-role=\"automatic-crossover\"]:has(> [data-share-reach-match]) > [data-graph-role=\"automatic-crossover-underlay\"] { opacity: 1; }\n" +
             "svg[data-share-reach] [data-edge-from][data-share-reach-match] { stroke-width: 1.55; }\n" +
-            "svg[data-share-reach=\"upstream\"] [data-share-reach-origin] > :is(rect, circle, polygon):not(.c-mask) { stroke: var(--database-stroke); stroke-width: 3.4; stroke-dasharray: 5 3; }\n" +
-            "svg[data-share-reach=\"downstream\"] [data-share-reach-origin] > :is(rect, circle, polygon):not(.c-mask) { stroke: var(--backend-stroke); stroke-width: 3.4; stroke-dasharray: 1 0; }\n" +
+            "svg[data-share-reach=\"upstream\"] [data-share-reach-origin] > :is(rect, circle, polygon):not(.c-mask), svg[data-share-reach=\"upstream\"] [data-share-reach-origin] > [data-sketch-art] > path.sk-outline { stroke: var(--database-stroke); stroke-width: 3.4; stroke-dasharray: 5 3; }\n" +
+            "svg[data-share-reach=\"downstream\"] [data-share-reach-origin] > :is(rect, circle, polygon):not(.c-mask), svg[data-share-reach=\"downstream\"] [data-share-reach-origin] > [data-sketch-art] > path.sk-outline { stroke: var(--backend-stroke); stroke-width: 3.4; stroke-dasharray: 1 0; }\n" +
             "svg[data-preset=\"blueprint\"][data-share-reach] [data-share-reach-origin], svg[data-preset=\"blueprint\"][data-share-reach] [data-edge-from][data-share-reach-match] { filter: none; }\n";
         }
 
@@ -998,6 +1671,519 @@
         a.click();
         a.remove();
         setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+      }
+
+      // BEGIN bundled excalidrawScene from archify/renderers/shared/excalidraw-export.mjs
+      function excalidrawScene(svg, { preset, style, variable }) {
+        const sketch = preset === 'sketch' || style === 'sketch';
+        const roughness = sketch || ['pastel', 'playbook', 'notebook'].includes(preset) ? 1 : 0;
+        const elements = [];
+        const ids = new Set();
+        const nodes = [];
+        const frames = [];
+        const edges = new Map();
+        const directions = new Set();
+        const captions = [];
+        const guides = [];
+        const accents = [];
+        const sequence = attr(svg, 'data-sequence-column-fit') !== null;
+
+        function attr(el, name) {
+          return el?.getAttribute ? el.getAttribute(name) : el?.attrs?.find(a => a.name === name)?.value ?? null;
+        }
+        function has(el, cls) {
+          return (attr(el, 'class') || '').split(/\s+/).includes(cls);
+        }
+        function children(el) {
+          return Array.from(el.childNodes).filter(child => child.tagName);
+        }
+        function content(el, nested = false) {
+          if (!el) return '';
+          if (el.nodeName === '#text') return el.nodeValue ?? el.value;
+          const value = Array.from(el.childNodes || [], child => {
+            const gap = attr(child, 'dy') || attr(child, 'y') ? '\n' : attr(child, 'dx') ? ' ' : '';
+            return gap + content(child, true);
+          }).join('');
+          return nested ? value : value.trim();
+        }
+        function finite(value) {
+          const number = Number(value);
+          if (value == null || value === '' || !Number.isFinite(number)) throw new Error('Invalid SVG geometry.');
+          return number;
+        }
+        function box(rect) {
+          const x = finite(attr(rect, 'x') ?? 0);
+          const y = finite(attr(rect, 'y') ?? 0);
+          const width = finite(attr(rect, 'width'));
+          const height = finite(attr(rect, 'height'));
+          if (width <= 0 || height <= 0) throw new Error('Invalid diagram rectangle.');
+          return { x, y, width, height };
+        }
+
+        // Only emit literal colors. Eight-digit hex carries the palette's alpha
+        // independently of the outline, including translucent lane backgrounds.
+        function color(name, fallback = '#1e1e1e') {
+          const paint = variable('--' + name)?.trim();
+          if (/^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(paint)) return paint;
+          const channels = paint?.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/);
+          if (!channels) return fallback;
+          const hex = n => Math.round(n).toString(16).padStart(2, '0');
+          return '#' + channels.slice(1, 4).map(hex).join('') + (channels[4] ? hex(255 * Number(channels[4])) : '');
+        }
+        function tone(el, prefix) {
+          return (attr(el, 'class') || '').split(/\s+/).find(cls => cls.startsWith(prefix))?.slice(prefix.length);
+        }
+        function textColor(el) {
+          const key = tone(el, 't-');
+          if (key === 'muted' || key === 'dim') return color('text-' + key, color('text-muted'));
+          if (key?.startsWith('edge-')) return color(key === 'edge-default' ? 'edge-label' : 'arrow-' + key.slice(5));
+          return key ? color(key + '-stroke', color('text')) : color('text');
+        }
+        function hash(id) {
+          let value = 2166136261;
+          for (let i = 0; i < id.length; i++) value = Math.imul(value ^ id.charCodeAt(i), 16777619);
+          return (value & 0x7fffffff) || 1;
+        }
+        function add(type, id, fields) {
+          if (ids.has(id)) throw new Error('Duplicate diagram element: ' + id);
+          ids.add(id);
+          const element = {
+            id, type, angle: 0, strokeColor: color('text'), backgroundColor: 'transparent',
+            fillStyle: 'solid', strokeWidth: 1, strokeStyle: 'solid', roughness,
+            opacity: 100, groupIds: [], frameId: null, index: null, roundness: null,
+            seed: hash(id), version: 1, versionNonce: hash('version-' + id),
+            isDeleted: false, boundElements: [], updated: 1, link: null, locked: false,
+            ...fields,
+          };
+          for (const n of [element.x, element.y, element.width, element.height]) finite(n);
+          if (element.width < 0 || element.height < 0 || (!element.width && !element.height)) {
+            throw new Error('Empty or invalid diagram element: ' + id);
+          }
+          elements.push(element);
+          return element;
+        }
+
+        // Deterministic advances avoid a canvas/font-loading dependency in either
+        // host. Leave the editor room to remeasure Excalifont and CJK fallbacks.
+        function advance(line) {
+          let width = 0;
+          for (const ch of line) {
+            width += /[^\u0000-\u02ff]/.test(ch) ? 1 : /[ilj.,'! |:]/.test(ch) ? 0.32 : /[MW@%]/.test(ch) ? 0.92 : 0.62;
+          }
+          return width;
+        }
+        function wrap(line, limit) {
+          const lines = [];
+          let part = '';
+          let width = 0;
+          for (const word of line.split(' ')) {
+            const next = advance(word);
+            if (part && width + advance(' ') + next > limit) {
+              lines.push(part);
+              part = '';
+              width = 0;
+            }
+            width += (part ? advance(' ') : 0) + next;
+            part += (part ? ' ' : '') + word;
+          }
+          return [...lines, part];
+        }
+        function longest(lines) {
+          return lines.reduce((width, line) => Math.max(width, advance(line)), 1);
+        }
+        function text(value, x, y, size, strokeColor, align = 'left', container = null) {
+          if (!value) return;
+          let lines = value.split('\n');
+          let units = longest(lines);
+          const lineHeight = 1.25;
+          let fontSize = size;
+          if (container?.type === 'rectangle') {
+            const w = Math.max(1, container.width - 12);
+            const h = Math.max(1, container.height - 10);
+            fontSize = Math.min(size, w / units, h / (lineHeight * lines.length));
+            // Wrap long descriptions when a second line buys a larger readable
+            // label. Keep the authored line breaks for subsequent text edits.
+            for (let candidate = Math.min(10, size); candidate > fontSize + 0.5; candidate -= 0.5) {
+              const wrapped = lines.flatMap(line => wrap(line, w / candidate));
+              if (wrapped.length * lineHeight * candidate > h) continue;
+              const widest = longest(wrapped);
+              if (widest * candidate > w) continue;
+              units = widest;
+              lines = wrapped;
+              fontSize = candidate;
+              break;
+            }
+          }
+          const width = units * fontSize;
+          const height = fontSize * lineHeight * lines.length;
+          const id = container ? 'text-' + container.id : 'caption-' + elements.length;
+          if (container) container.boundElements.push({ type: 'text', id });
+          return add('text', id, {
+            groupIds: container?.groupIds ?? [],
+            x: x - (align === 'center' ? width / 2 : align === 'right' ? width : 0),
+            y: y - (container ? height / 2 : fontSize), width, height,
+            strokeColor, fontFamily: 5, fontSize, lineHeight, text: lines.join('\n'), originalText: value,
+            textAlign: align, verticalAlign: container ? 'middle' : 'top',
+            containerId: container?.id ?? null, autoResize: true,
+          });
+        }
+        function caption(el) {
+          const first = children(el)[0];
+          const anchor = attr(el, 'text-anchor');
+          return text(content(el), finite(attr(el, 'x') ?? attr(first, 'x') ?? 0), finite(attr(el, 'y') ?? attr(first, 'y') ?? 0),
+            finite(attr(el, 'font-size') || 12), textColor(el), anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left');
+        }
+
+        function frame(rect, index) {
+          const outline = { ...box(rect), strokeStyle: 'dashed', roundness: { type: 3 } };
+          if (attr(rect, 'data-lifecycle-frame') !== null) {
+            add('rectangle', 'frame-' + index, {
+              ...outline, strokeColor: color('arrow'),
+              opacity: Math.round(100 * finite(attr(rect, 'stroke-opacity') ?? 1)),
+            });
+            return;
+          }
+          const region = has(rect, 'c-region');
+          const security = has(rect, 'c-security-group');
+          const kind = region ? 'cloud' : security ? 'security' : 'lane';
+          const paint = region ? 'sketch-region' : security ? 'sketch-sg' : 'lane';
+          const fill = color(paint + '-fill', color(kind + '-fill'));
+          const boundary = add('rectangle', 'frame-' + index, {
+            ...outline, strokeColor: color(paint + '-stroke', color(kind + '-stroke')),
+            backgroundColor: fill.length === 7 ? fill + '30' : fill,
+          });
+          const title = attr(rect, 'data-composition-frame-label');
+          if (title && !captionValues.has(title)) {
+            text(title, boundary.x + 10, boundary.y + 16, 11, boundary.strokeColor);
+          }
+        }
+
+        function paintedRect(rect, id, kind, fillStyle = 'solid') {
+          const width = finite(attr(rect, 'stroke-width') || 1);
+          return add('rectangle', id, {
+            ...box(rect), roundness: { type: 3 }, fillStyle,
+            strokeColor: color(kind + '-stroke', color('external-stroke')),
+            backgroundColor: color(kind + '-fill', color('external-fill')),
+            // Fractional SVG pen widths can leave empty hachures in the editor.
+            strokeWidth: fillStyle === 'hachure' ? Math.max(1, Math.round(width)) : width || 1,
+          });
+        }
+
+        function changeLabel(change, metadata, el) {
+          const mark = change === 'added' ? '+' : change === 'modified' ? '~' : change === 'removed' ? '−' : '';
+          const value = metadata || content(el);
+          // Without metadata the visible SVG label may already include the badge.
+          if (!mark || (!metadata && (value === mark || value.startsWith(mark + ' ')))) return value;
+          return value ? mark + ' ' + value : mark;
+        }
+
+        function node(group) {
+          const parts = children(group);
+          const rect = parts.find(el => el.tagName === 'rect' && attr(el, 'data-animate') === 'node')
+            || parts.find(el => el.tagName === 'rect' && !has(el, 'c-mask') && attr(el, 'data-tree-stack') === null);
+          const kind = tone(rect, 'c-') || attr(group, 'data-node-kind') || 'external';
+          const id = 'node-' + attr(group, 'data-node-id');
+          const card = paintedRect(rect, id, kind, sketch ? 'hachure' : 'solid');
+          const detail = attr(group, 'data-node-detail');
+          if (detail) card.customData = { detail };
+          const labels = parts.filter(el => el.tagName === 'text');
+          const heading = labels.find(el => attr(el, 'data-node-label') !== null) || labels[0];
+          const label = changeLabel(attr(group, 'data-change'), attr(group, 'data-node-label'), heading);
+          const sublabel = attr(group, 'data-node-sublabel') || content(labels.find(el =>
+            el !== heading && attr(el, 'data-node-step') === null && (has(el, 't-muted') || !attr(el, 'class'))));
+          const size = finite(attr(heading, 'font-size') || 14);
+          // A Waterfall bar encodes duration and can be narrower than one glyph.
+          // Bind the name in its own column and group it with the unscaled bar
+          // and duration. The full timing description stays on the bar.
+          if (attr(group, 'data-waterfall-start') !== null && timeAxis && heading) {
+            card.groupIds = ['row-' + id];
+            card.customData = { ...card.customData, sublabel };
+            const row = box(parts.find(el => has(el, 'wf-row')));
+            const x = finite(attr(heading, 'x')) - 6;
+            const cell = add('rectangle', 'operation-' + id, {
+              x, y: row.y, width: finite(attr(timeAxis, 'x1')) - x - 4, height: row.height,
+              strokeColor: 'transparent', groupIds: card.groupIds,
+            });
+            text(label, cell.x + cell.width / 2, cell.y + cell.height / 2, size, color('text'), 'center', cell);
+            for (const el of labels) {
+              if (el === heading) continue;
+              const entry = caption(el);
+              if (entry) entry.groupIds = card.groupIds;
+            }
+            return;
+          }
+          const time = labels.find(el => has(el, 'tl-time'));
+          const tag = attr(group, 'data-node-tag');
+          const lines = [time ? content(time) + ' · ' + label : label, sublabel].filter(Boolean);
+          if (tag && !lines.includes(tag) && labels.some(el => content(el) === tag)) lines.push(tag);
+          // ER fields and Class signatures share a baseline across several text
+          // runs. Keep one editable row per baseline inside the bound label.
+          for (const section of parts) {
+            if (attr(section, 'data-er-row') === null && attr(section, 'data-class-compartment') === null) continue;
+            const rows = new Map();
+            for (const run of children(section).filter(el => el.tagName === 'text')) {
+              const y = attr(run, 'y');
+              rows.set(y, [rows.get(y), content(run)].filter(Boolean).join(' '));
+            }
+            const change = attr(section, 'data-er-row') !== null ? attr(section, 'data-change') : null;
+            for (const row of rows.values()) lines.push(changeLabel(change, row));
+          }
+          // Keep one editable bound label. Decorative SVG badges stay out of the
+          // element list, so the label can use the rectangle's whole padded width.
+          const left = attr(group, 'data-node-card') !== null && attr(heading, 'text-anchor') === 'start';
+          text(lines.join('\n'), card.x + (left ? 6 : card.width / 2), card.y + card.height / 2,
+            size, color('text'), left ? 'left' : 'center', card);
+        }
+
+        // Archify's composition points are the route before corner rounding and
+        // crossover masks. Older paths and Waterfall guides carry only SVG commands.
+        function route(path) {
+          const encoded = attr(path, 'data-composition-points');
+          if (encoded) return encoded.split(';').map(pair => {
+            const values = pair.split(',');
+            if (values.length !== 2) throw new Error('Invalid SVG route points.');
+            return values.map(finite);
+          });
+          const d = attr(path, 'data-sk-orig-d') || attr(path, 'd') || '';
+          const tokens = d.match(/[a-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) || [];
+          const points = [];
+          let command, x = 0, y = 0;
+          for (let i = 0; i < tokens.length;) {
+            if (/^[a-z]$/i.test(tokens[i])) command = tokens[i++];
+            if (!command || !/^[MLHVQ]$/i.test(command)) throw new Error('Unsupported diagram path.');
+            const relative = command === command.toLowerCase();
+            const originX = relative ? x : 0;
+            const originY = relative ? y : 0;
+            if (/q/i.test(command)) {
+              points.push([originX + finite(tokens[i++]), originY + finite(tokens[i++])]);
+            }
+            if (!/v/i.test(command)) x = originX + finite(tokens[i++]);
+            if (!/h/i.test(command)) y = originY + finite(tokens[i++]);
+            points.push([x, y]);
+          }
+          return points;
+        }
+        function arrowhead(marker) {
+          if (!marker || marker === 'none') return null;
+          // A connector departure dot is decoration, not an Excalidraw arrowhead.
+          if (marker.includes('#edge-port-')) return null;
+          if (marker.includes('#cl-triangle')) return 'triangle_outline';
+          if (marker.includes('#cl-diamond')) return marker.includes('hollow') ? 'diamond_outline' : 'diamond';
+          if (marker.includes('#er-many')) return marker.includes('optional') ? 'cardinality_zero_or_many' : 'cardinality_many';
+          if (marker.includes('#er-one')) return marker.includes('optional') ? 'cardinality_zero_or_one' : 'cardinality_one';
+          return 'arrow';
+        }
+        function linear(type, id, coords, fields) {
+          if (coords.length < 2) throw new Error('Incomplete diagram route.');
+          const [x, y] = coords[0];
+          const points = coords.map(([px, py]) => [finite(px - x), finite(py - y)]);
+          const span = axis => points.reduce((max, p) => Math.max(max, p[axis]), 0)
+            - points.reduce((min, p) => Math.min(min, p[axis]), 0);
+          return add(type, id, {
+            x, y, width: span(0), height: span(1), points,
+            startBinding: null, endBinding: null, startArrowhead: null, endArrowhead: null,
+            lastCommittedPoint: null, ...fields,
+          });
+        }
+        function edgePaint(path, group) {
+          const key = name => attr(path, name) ?? attr(group, name);
+          const variant = tone(path, 'a-') || key('data-edge-variant');
+          const dash = key('stroke-dasharray');
+          const dashed = (dash && dash !== 'none') || ['security', 'dashed', 'return'].includes(variant)
+            || has(path, 'cl-dashed') || key('data-edge-role') === 'return';
+          const hue = tone(path, 'tree-hue-');
+          const stroke = color('arrow-' + variant, color('arrow'));
+          return {
+            strokeStyle: dashed ? 'dashed' : 'solid',
+            strokeWidth: finite(key('data-sk-orig-sw') || key('stroke-width') || 1.5),
+            strokeColor: hue ? color(hue + '-stroke', stroke) : stroke,
+          };
+        }
+        function arrow({ path, group, labels }, index) {
+          if (!path) throw new Error('Missing diagram edge path.');
+          const key = name => attr(path, name) ?? attr(group, name);
+          const id = key('data-edge-id') ? 'edge-' + key('data-edge-id') : 'route-' + (key('data-edge-key') || index);
+          const coords = route(path);
+          let startArrowhead = arrowhead(key('marker-start'));
+          let endArrowhead = arrowhead(key('marker-end'));
+          // The Class renderer reverses the painted bus, but leaves the original
+          // composition points in logical source-to-target order.
+          if (key('data-class-bus') && key('data-composition-points')) [startArrowhead, endArrowhead] = [endArrowhead, startArrowhead];
+          if (!startArrowhead && key('marker-end') === null
+            && !['cl-relationship', 'wf-guide', 'tree-edge'].some(cls => has(path, cls))) endArrowhead = 'arrow';
+          // A smooth spline through right-angle bends can cut through a card.
+          // Excalidraw's elbow arrows keep the original orthogonal segments.
+          const elbowed = coords.length > 2 && coords.every(([x, y], i) =>
+            !i || x === coords[i - 1][0] || y === coords[i - 1][1]);
+          const edge = linear('arrow', id, coords, {
+            startArrowhead, endArrowhead, roundness: { type: 2 }, elbowed, ...edgePaint(path, group),
+          });
+          const label = labels[0];
+          if (key('data-edge-detail')) edge.customData = { detail: key('data-edge-detail') };
+          const lines = [changeLabel(key('data-change'), key('data-edge-label'), label)];
+          for (const extra of labels.slice(1)) {
+            // The classification moves with the Dataflow label. Use its semantic
+            // class because Viewer cleanup removes progressive detail attributes.
+            if (!sequence && has(extra, 't-dim')) lines.push(content(extra));
+            else captions.push(extra);
+          }
+          const value = lines.filter(Boolean).join('\n');
+          if (value) {
+            const size = finite(attr(label, 'font-size') || 11);
+            const center = Math.floor(coords.length / 2);
+            const mid = axis => (coords[center][axis] + coords[Math.floor((coords.length - 1) / 2)][axis]) / 2;
+            const tx = finite(attr(label, 'x') ?? mid(0));
+            const ty = attr(label, 'y') === null ? mid(1) : finite(attr(label, 'y')) - size * 0.35;
+            const bound = text(value, tx, ty, size, label ? textColor(label) : edge.strokeColor, 'center', edge);
+            // Native labels snap to the arrow midpoint. Stagger reciprocal vertical
+            // transitions towards their respective sources so the labels stay legible.
+            if (!edge.width && edge.height && directions.has(JSON.stringify([key('data-edge-to'), key('data-edge-from')]))) {
+              bound.labelPosition = Math.max(0.3, 0.5 - bound.height / edge.height);
+              bound.x = edge.x - bound.width / 2;
+              bound.y = edge.y + edge.points.at(-1)[1] * bound.labelPosition - bound.height / 2;
+            }
+          }
+        }
+
+        function edgeFor(el) {
+          const from = attr(el, 'data-edge-from');
+          const to = attr(el, 'data-edge-to');
+          if (from && to) directions.add(JSON.stringify([from, to]));
+          const index = attr(el, 'data-edge-key');
+          const key = index !== null ? 'index-' + index : attr(el, 'data-edge-id') ? 'id-' + attr(el, 'data-edge-id') : el;
+          if (!edges.has(key)) edges.set(key, { labels: [] });
+          return edges.get(key);
+        }
+        function accent(el, index) {
+          const id = 'accent-' + index;
+          if (el.tagName === 'rect') {
+            paintedRect(el, id, tone(el, 'c-'));
+          } else if (el.tagName === 'path') {
+            linear('line', id, route(el), edgePaint(el));
+          } else {
+            const r = finite(attr(el, 'r'));
+            const fill = tone(el, 't-') ? textColor(el) : color('arrow-emphasis');
+            add('rectangle', id, {
+              x: finite(attr(el, 'cx')) - r, y: finite(attr(el, 'cy')) - r, width: 2 * r, height: 2 * r,
+              strokeColor: fill, backgroundColor: fill, roundness: { type: 3 },
+            });
+          }
+        }
+        function visit(el, edge) {
+          const tag = el.tagName;
+          if (['defs', 'style', 'script', 'metadata', 'symbol', 'marker', 'svg'].includes(tag)
+            || ['data-sketch-art', 'data-tree-toggle', 'data-tree-expand-all', 'data-ambient-flow-overlay']
+              .some(name => attr(el, name) !== null)) return;
+          if (tag === 'g' && attr(el, 'data-node-id') !== null) {
+            nodes.push(el);
+            return;
+          }
+          if (tag === 'g' && attr(el, 'data-edge-from') !== null) {
+            edge = edgeFor(el);
+            edge.group = el;
+          }
+          if (tag === 'g' && attr(el, 'data-legend-semantic-kind') !== null) {
+            const swatch = children(el).find(item => item.tagName === 'circle'
+              || (item.tagName === 'rect' && tone(item, 'c-')) || (item.tagName === 'path' && tone(item, 'a-')));
+            if (swatch) accents.push(swatch);
+          }
+          if (tag === 'rect' && (attr(el, 'data-lifecycle-frame') !== null
+            || ['c-region', 'c-security-group', 'c-lane', 'tl-lane'].some(cls => has(el, cls)))) {
+            frames.push(el);
+          } else if (sequence && tag === 'rect' && el.parentNode === svg && tone(el, 'c-') && !has(el, 'c-mask')) {
+            accents.push(el);
+          } else if (tag === 'path' && (edge || attr(el, 'data-edge-from') !== null || attr(el, 'data-composition-edge-from') !== null || has(el, 'tree-edge'))) {
+            (edge || edgeFor(el)).path = el;
+          } else if (tag === 'text') {
+            (edge ? edge.labels : captions).push(el);
+          } else if (tag === 'line' && ['tl-lane-line', 'tl-stem', 'tl-axis', 'wf-axis'].some(cls => has(el, cls))) {
+            guides.push([[finite(attr(el, 'x1')), finite(attr(el, 'y1'))], [finite(attr(el, 'x2')), finite(attr(el, 'y2'))]]);
+          } else if (sequence && tag === 'path' && el.parentNode === svg && has(el, 'a-default') && attr(el, 'stroke-dasharray')) {
+            guides.push(route(el));
+          }
+          if (tag === 'g' || tag === 'a') {
+            for (const child of children(el)) visit(child, edge);
+          }
+        }
+        const roots = children(svg);
+        const timeAxis = roots.find(el => has(el, 'wf-axis'));
+        for (const el of roots) visit(el);
+        if (!nodes.length) throw new Error('The diagram SVG contains no Archify nodes.');
+        const captionValues = new Set(captions.map(el => content(el)));
+        frames.forEach(frame);
+        guides.forEach((points, index) => linear('line', 'guide-' + index, points, {
+          strokeColor: color('lane-stroke'), strokeStyle: sequence ? 'dashed' : 'solid',
+          roughness: 0,
+        }));
+        accents.forEach(accent);
+        Array.from(edges.values()).forEach(arrow);
+        nodes.forEach(node);
+        const title = content(roots.find(el => el.tagName === 'title'));
+        if (title && !captionValues.has(title)) {
+          const [x, y] = (attr(svg, 'viewBox') || '0 0').trim().split(/[\s,]+/).map(finite);
+          text(title, x + 24, y - 16, 22, color('text'));
+        }
+        captions.forEach(caption);
+        return {
+          type: 'excalidraw', version: 2, source: 'https://archify.si', elements,
+          appState: { viewBackgroundColor: color('bg', '#ffffff'), gridSize: null }, files: {},
+        };
+      }
+      // END bundled excalidrawScene
+
+      // The shared converter consumes absolute SVG geometry and semantic
+      // labels. Flatten session edits only on its detached input.
+      function prepareEditedScene(clone, edits) {
+        if (Object.keys(edits.nodes).length) clone.querySelectorAll('g[data-node-id]').forEach(function (node) {
+          var offset = edits.nodes[node.dataset.nodeId];
+          if (!offset || (!offset.dx && !offset.dy)) return;
+          node.querySelectorAll(':scope > rect, :scope > text').forEach(function (part) {
+            if (part.hasAttribute('x')) part.setAttribute('x', Number(part.getAttribute('x')) + offset.dx);
+            if (part.hasAttribute('y')) part.setAttribute('y', Number(part.getAttribute('y')) + offset.dy);
+          });
+        });
+        if (Object.keys(edits.nodes).length || Object.keys(edits.edges).length) clone.querySelectorAll('[data-edge-from]').forEach(function (part) {
+          // Plates are translated as a unit, including wrapped text runs.
+          // The converter reads absolute label anchors, ignoring transforms.
+          if (part.matches('g[transform]') && !part.querySelector('path')) {
+            var shift = part.transform.baseVal.consolidate().matrix;
+            part.querySelectorAll('text, tspan').forEach(function (el) {
+              if (el.hasAttribute('x')) el.setAttribute('x', Number(el.getAttribute('x')) + shift.e);
+              if (el.hasAttribute('y')) el.setAttribute('y', Number(el.getAttribute('y')) + shift.f);
+            });
+          }
+          var edit = edits.edges[part.dataset.edgeId || part.dataset.edgeKey];
+          if (!edit || (!edit.hidden && edit.label !== '')) return;
+          part.removeAttribute('data-edge-label');
+          part.removeAttribute('data-change');
+          // Keep the empty first label slot so a sequence note stays a caption.
+          part.querySelectorAll('text').forEach(function (text) {
+            if (text.style.opacity === '0') text.textContent = '';
+          });
+        });
+      }
+
+      function downloadExcalidraw(base) {
+        var clone = document.querySelector('.diagram-container svg').cloneNode(true);
+        var canonical = cleanExportClone(clone);
+        var edits = Archify.directEdit && Archify.directEdit.patch();
+        if (edits) prepareEditedScene(clone, edits);
+        var root = document.documentElement;
+        var colors = getComputedStyle(root);
+        var scene = excalidrawScene(clone, {
+          preset: root.getAttribute('data-preset') || 'classic',
+          variable: function (name) { return colors.getPropertyValue(name); }
+        });
+        // An explicit solid override must also win over semantic defaults
+        // (e.g. security links and returns) without changing their color.
+        if (edits && Object.keys(edits.edges).length) scene.elements.forEach(function (element) {
+          if (element.type !== 'arrow') return;
+          var edit = edits.edges[element.id.replace(/^(edge|route)-/, '')];
+          if (edit && typeof edit.dashed === 'boolean') element.strokeStyle = edit.dashed ? 'dashed' : 'solid';
+        });
+        var blob = new Blob([JSON.stringify(scene, null, 2) + '\n'], { type: 'application/vnd.excalidraw+json' });
+        recordExportReceipt('excalidraw', blob, canonical);
+        download(blob, base + '.excalidraw');
       }
 
       // Conservative upper bound on total canvas pixels. Older Safari on iOS
@@ -1120,7 +2306,7 @@
         // rasterized at target resolution natively; drawImage draws at natural
         // size — no upsampling blur.
         var svg = document.querySelector('.diagram-container svg');
-        var vb = svg.viewBox.baseVal;
+        var vb = exportBounds(svg);
         var layout = figureLayout(vb);
         var scale = pickSafeScale(layout.width, layout.height);
         var data = serializeSvg(scale, { figure: true });
@@ -1195,7 +2381,7 @@
         var reachSnapshot = options.reachSnapshot || null;
         if (routeSnapshot && reachSnapshot) return Promise.reject(exportError('viewer.export.error.variantsCombined'));
         var svg = document.querySelector('.diagram-container svg');
-        var vb = svg.viewBox.baseVal;
+        var vb = exportBounds(svg);
         var sourceScale = Math.min(2, pickSafeScale(vb.width, vb.height));
         var data = serializeSvg(sourceScale, { routeSnapshot: routeSnapshot, reachSnapshot: reachSnapshot, figure: true });
         if (!data.canonicalStateClean) return Promise.reject(exportError('viewer.export.error.viewerState'));
@@ -1359,17 +2545,20 @@
         if (!canRecordMotion()) {
           return Promise.reject(exportError('viewer.export.error.webmRequirements'));
         }
-        var duration = Math.max(250, Number(options.duration) || MOTION_DURATION);
         var fps = Math.max(1, Number(options.fps) || MOTION_FPS);
         var svg = document.querySelector('.diagram-container svg');
-        var vb = svg.viewBox.baseVal;
+        var vb = exportBounds(svg);
         var scale = Math.min(1, 1280 / vb.width);
         var data = serializeSvg(scale);
-        var sequence = Archify.motionGovernor && Archify.motionGovernor.sequenceRecordingPlan
-          ? Archify.motionGovernor.sequenceRecordingPlan() : null;
-        // Keep the requested WebM duration. Scale the complete live Sequence
-        // cycle into it so handoffs and the final arrival remain visible.
+        var governor = Archify.motionGovernor;
+        var sequence = governor && governor.sequenceRecordingPlan ? governor.sequenceRecordingPlan() : null;
+        var timeScale = (governor && governor.timeScale) || 1;
+        // Without a caller duration, capture the scaled Sequence cycle or the
+        // scaled default length. A caller duration stays exact; a Sequence
+        // cycle is fitted into it so handoffs and the final arrival stay visible.
+        var duration = Math.max(250, Number(options.duration) || (sequence ? sequence.cycle * 1000 : MOTION_DURATION) * timeScale);
         var secondsPerPlanSecond = sequence ? duration / (1000 * sequence.cycle) : 1;
+        var clockScale = sequence ? 1 : timeScale;
 
         function createMotionScene(root) {
           var rootMatrix = root.getCTM ? root.getCTM() : null;
@@ -1587,7 +2776,7 @@
                   if (settled) return;
                   try {
                     var elapsed = Math.max(0, ((Number(now) || performance.now()) - startedAt) / 1000);
-                    drawMotionFrame(ctx, backgroundImage, motionScene, elapsed);
+                    drawMotionFrame(ctx, backgroundImage, motionScene, elapsed / clockScale);
                     raf = requestAnimationFrame(draw);
                   } catch (error) { finish(error); }
                 }
@@ -1668,7 +2857,7 @@
       // canvas.toBlob('image/webp') silently returns a PNG on browsers without
       // WebP encoding (older Safari), so detect explicitly.
       function supports(format) {
-        if (format === 'svg' || format === 'svg-light' || format === 'svg-dark' || format === 'png') return true;
+        if (format === 'svg' || format === 'svg-light' || format === 'svg-dark' || format === 'png' || format === 'excalidraw') return true;
         if (format === 'webm') return canRecordMotion();
         var mime = format === 'jpeg' ? 'image/jpeg' : 'image/webp';
         try {
@@ -1728,6 +2917,11 @@
       }
       function isOpen() { return menu.classList.contains('open'); }
 
+      document.getElementById('edit-patch').addEventListener('click', function () {
+        var json = JSON.stringify(Archify.directEdit.patch(), null, 2) + '\n';
+        download(new Blob([json], { type: 'application/json' }), diagramFilename() + '.patch.json');
+      });
+
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
         if (isOpen()) close(false);
@@ -1776,7 +2970,7 @@
       });
 
       function runExport(format) {
-        if (['svg', 'svg-light', 'svg-dark', 'png', 'jpeg', 'webp', 'webm'].indexOf(format) === -1) {
+        if (['svg', 'svg-light', 'svg-dark', 'png', 'jpeg', 'webp', 'excalidraw', 'webm'].indexOf(format) === -1) {
           return Promise.reject(exportError('viewer.export.unsupported'));
         }
         var base = diagramFilename();
@@ -1792,6 +2986,8 @@
               recordExportReceipt('svg', blob, d.canonicalStateClean);
               download(blob, base + (svgTheme === 'auto' ? '' : '-' + svgTheme) + '.svg');
             })
+          : format === 'excalidraw'
+            ? Promise.resolve().then(function () { downloadExcalidraw(base); })
           : format === 'webm'
             ? recordWebm().then(function (blob) {
                 document.documentElement.setAttribute('data-last-motion-bytes', String(blob.size));
@@ -2029,6 +3225,8 @@
       var entryPending = new Set();
       var flowCount = 0;
       var sequencePlan = null;
+      // The authored plan runs at 1x; CSS times are stretched to the default 0.55x ambient pace.
+      var AMBIENT_TIME_SCALE = 1 / 0.55;
 
       // Runtime decoration carries geometry and tree visibility only. Keep each
       // flow beside its authored edge so transforms, clipping and crossover
@@ -2473,21 +3671,22 @@
           };
         }
         writeKeyframes(active, windows, extras, cycle);
-        svg.style.setProperty('--flow-cycle', cycle.toFixed(3) + 's');
-        html.style.setProperty('--flow-cycle-chrome', cycle.toFixed(3) + 's');
+        var duration = (cycle * AMBIENT_TIME_SCALE).toFixed(3) + 's';
+        svg.style.setProperty('--flow-cycle', duration);
+        html.style.setProperty('--flow-cycle-chrome', duration);
         active.forEach(function (record) {
           var gap = Math.min(0.22, record.travel * 0.28);
           record.layers.forEach(function (layer) {
             var flow = layer.flow;
             flow.style.setProperty('--flow-len', record.len.toFixed(1) + 'px');
-            flow.style.setProperty('--flow-delay', (record.depart + (layer.packet || 0) * gap).toFixed(3) + 's');
+            flow.style.setProperty('--flow-delay', ((record.depart + (layer.packet || 0) * gap) * AMBIENT_TIME_SCALE).toFixed(3) + 's');
             flow.style.setProperty('--flow-dash', layer.dash.toFixed(1) + 'px');
             flow.style.setProperty('--flow-shift', layer.shift.toFixed(1) + 'px');
             flow.style.setProperty('--flow-name', 'archify-relay-' + layer.kind + '-' + record.index);
             if (layer.dasharray) flow.style.setProperty('--flow-dasharray', layer.dasharray);
           });
           if (record.ripple) {
-            record.ripple.style.setProperty('--flow-delay', (record.depart + record.travel).toFixed(3) + 's');
+            record.ripple.style.setProperty('--flow-delay', ((record.depart + record.travel) * AMBIENT_TIME_SCALE).toFixed(3) + 's');
             record.ripple.style.setProperty('--flow-name', 'archify-relay-ripple');
           }
         });
@@ -2715,6 +3914,7 @@
 
       return {
         capable: true,
+        timeScale: AMBIENT_TIME_SCALE,
         sequenceRecordingPlan: function () { return sequencePlan; },
         pause: function () { return setPaused(true); },
         resume: function () { return setPaused(false); },
@@ -2787,6 +3987,14 @@
           if (parsed && parsed.verified === true && parsed.repository && parsed.nodes) payload = parsed;
         } catch (_) {}
       }
+      // Claim keys are authored relationship indices, including parallel
+      // arrows without IDs. Node claims never enter this index.
+      var relationships = new Map();
+      if (payload && Array.isArray(payload.claims)) payload.claims.forEach(function (claim) {
+        if (claim && typeof claim.edgeKey === 'string' && Array.isArray(claim.sources)) {
+          relationships.set(claim.edgeKey, claim.sources);
+        }
+      });
       // Keep verified evidence discoverable to screen readers without adding
       // visual marks. Restore first so repeated initialization never appends
       // another count or retains one after evidence becomes unavailable.
@@ -2810,6 +4018,7 @@
       return {
         available: function () { return Boolean(payload); },
         repository: function () { return payload ? payload.repository : null; },
+        relationship: function (key) { return (relationships.get(String(key)) || []).slice(); },
         node: function (id) {
           var sources = payload && payload.nodes ? payload.nodes[id] : null;
           return Array.isArray(sources) ? sources.slice() : [];
@@ -2833,7 +4042,6 @@
       Array.prototype.forEach.call(svg.querySelectorAll('[data-tree-toggle]'), function (toggle) {
         toggles[toggle.getAttribute('data-tree-toggle')] = toggle;
       });
-      var tagged = svg.querySelectorAll('[data-tree-ancestors]');
       var expandAll = svg.querySelector('[data-tree-expand-all]');
 
       function ancestors(el) {
@@ -2841,7 +4049,7 @@
       }
 
       function apply() {
-        Array.prototype.forEach.call(tagged, function (el) {
+        Array.prototype.forEach.call(svg.querySelectorAll('[data-tree-ancestors]'), function (el) {
           var hidden = ancestors(el).some(function (id) { return collapsed[id]; });
           if (hidden) el.setAttribute('data-tree-hidden', '');
           else el.removeAttribute('data-tree-hidden');
@@ -3145,6 +4353,7 @@
         }
         var result = reachabilityFor(activeIds[0], direction);
         if (!result || result.nodeIds.length <= 1) return false;
+        if (pinnedRelationshipKey) renderPassport(activeIds[0], svg.querySelector('[data-focus-selected]'));
         clearRelationshipPreview({ clearPin: true });
         clearReachability({ updateUrl: false });
         reachabilityMode = direction;
@@ -3298,21 +4507,22 @@
         element.textContent = normalized;
         element.hidden = !normalized;
       }
-      function renderSourceEvidence(id) {
+      function renderSourceEvidence(sources) {
         evidenceLinks.textContent = '';
         repositoryLink.removeAttribute('href');
         repositoryLink.removeAttribute('aria-label');
         repositoryLink.textContent = '';
-        var sources = Archify.sourceEvidence.node(id);
         var repository = Archify.sourceEvidence.repository();
         if (!repository || !sources.length) {
           evidence.hidden = true;
           return;
         }
-        repositoryLink.textContent = repository.label + ' @ ' + repository.shortRevision;
+        var revision = sources[0].revision || repository.revision;
+        var shortRevision = revision.slice(0, 7);
+        repositoryLink.textContent = repository.label + ' @ ' + shortRevision;
         if (repository.href) {
-          repositoryLink.href = repository.href;
-          repositoryLink.setAttribute('aria-label', viewerText('viewer.passport.repository.open', { revision: repository.revision }));
+          repositoryLink.href = repository.href.replace(repository.revision, revision);
+          repositoryLink.setAttribute('aria-label', viewerText('viewer.passport.repository.open', { revision: revision }));
         }
         evidence.title = viewerText('viewer.passport.verificationScope');
         sources.forEach(function (source) {
@@ -3323,7 +4533,7 @@
             link.target = '_blank';
             link.rel = 'noopener noreferrer';
             link.referrerPolicy = 'no-referrer';
-            link.setAttribute('aria-label', viewerText('viewer.passport.source.open', { path: source.path, revision: repository.shortRevision }));
+            link.setAttribute('aria-label', viewerText('viewer.passport.source.open', { path: source.path, revision: shortRevision }));
           }
           var name = document.createElement('strong');
           name.textContent = source.label || source.path.split('/').pop() || source.path;
@@ -3561,11 +4771,51 @@
       function toggleExplanation() {
         return chip.getAttribute('data-explaining') === 'true' ? !closeExplanation() : openExplanation();
       }
+      // One read-only preview for keyboard and pointer exploration. The
+      // selected claim remains scrollable in the passport after activation.
+      var detailPreview;
+      function previewDetail(element) {
+        var value = element && (element.getAttribute('data-node-detail') || element.getAttribute('data-edge-detail') || element.getAttribute('aria-description'));
+        if (!value) {
+          if (detailPreview) detailPreview.hidden = true;
+          return;
+        }
+        if (!detailPreview) {
+          detailPreview = document.createElement('div');
+          detailPreview.className = 'claim-preview';
+          detailPreview.setAttribute('aria-hidden', 'true');
+          document.body.appendChild(detailPreview);
+        }
+        detailPreview.textContent = value;
+        detailPreview.hidden = false;
+      }
+      if (svg.querySelector('[data-node-detail],[data-edge-detail]')) {
+        ['pointerover', 'focusin'].forEach(function (event) {
+          svg.addEventListener(event, function (e) {
+            previewDetail(e.target.closest('[data-node-detail],[data-edge-detail]'));
+          });
+        });
+        ['pointerout', 'focusout'].forEach(function (event) {
+          svg.addEventListener(event, function () { previewDetail(null); });
+        });
+        nodes().forEach(function (node) {
+          if (node.hasAttribute('data-node-detail')) node.setAttribute('aria-description', node.getAttribute('data-node-detail'));
+        });
+      }
+      function showClaim(node, edge) {
+        var caption = node && node.getAttribute('data-node-sublabel');
+        var value = edge ? edge.getAttribute('data-edge-detail') : node.getAttribute('data-node-detail');
+        detail.classList.toggle('has-claim', !!value);
+        if (value) detail.setAttribute('tabindex', '0');
+        else detail.removeAttribute('tabindex');
+        detail.scrollTop = 0;
+        setPassportValue(detail, [caption, value && caption !== value && !(caption || '').endsWith(' — ' + value) ? value : ''].filter(Boolean).join('\n'));
+      }
       function renderPassport(id, node) {
         closeExplanation({ restoreFocus: false });
         clearPayload();
         if (explainBtn) explainBtn.hidden = !explanationFor(id);
-        setPassportValue(detail, node.getAttribute('data-node-sublabel'));
+        showClaim(node);
         setPassportValue(kind, viewerKindLabel(node.getAttribute('data-node-kind') || 'node'));
         setPassportValue(context, node.getAttribute('data-node-context'));
         setPassportValue(tag, node.getAttribute('data-node-tag'));
@@ -3573,7 +4823,7 @@
         semanticId.textContent = id;
         semanticId.hidden = false;
         renderDrilldowns(node);
-        renderSourceEvidence(id);
+        renderSourceEvidence(Archify.sourceEvidence.node(id));
       }
       /**
        * 仅允许同目录文件名.html（可选 ?query / #fragment）。
@@ -3741,6 +4991,7 @@
             from: from,
             to: to,
             direction: direction,
+            detail: edge.getAttribute('data-edge-detail'),
             neighborId: neighborId,
             neighborLabel: neighbor ? nodeLabel(neighbor, neighborId) : neighborId,
             label: edgeLabel || viewerText(direction === 'loop'
@@ -4027,6 +5278,7 @@
         if (directPreviewTimer) window.clearTimeout(directPreviewTimer);
         directPreviewTimer = null;
         removeRelationshipPulse();
+        if (activeRelationshipPreview) previewDetail(null);
         activeRelationshipPreview = null;
         svg.removeAttribute('data-relationship-preview-active');
         svg.removeAttribute('data-relationship-direct-active');
@@ -4076,6 +5328,7 @@
         });
         button.setAttribute('data-preview-active', 'true');
         if (!chip.hidden && options.direct !== true) chip.setAttribute('data-relationship-previewing', 'true');
+        if (button.hasAttribute('aria-description')) previewDetail(button);
         activeRelationshipPreview = button;
         renderRelationshipPulse(key);
         placeRelationshipLens();
@@ -4150,6 +5403,11 @@
         });
         revealPinnedRelationship(record);
         renderPayload(record);
+        previewDetail(null);
+        showClaim(null, record.edge);
+        var authoredKey = record.edge.getAttribute('data-edge-authored-index') || record.key;
+        renderSourceEvidence(Archify.sourceEvidence.relationship(authoredKey));
+        placeRelationshipLens();
         if (options.updateUrl !== false && record.id) {
           try { history.replaceState(null, '', location.pathname + location.search + '#relation=' + encodeURIComponent(record.id)); } catch (_) {}
         }
@@ -4185,6 +5443,8 @@
           target.setAttribute('tabindex', index === 0 ? '0' : '-1');
           target.setAttribute('aria-pressed', 'false');
           target.setAttribute('aria-describedby', relationshipHelp.id);
+          var claim = record.edge.getAttribute('data-edge-detail');
+          if (claim) target.setAttribute('aria-description', claim);
           var description = viewerText('viewer.passport.relationship.inspect', {
             index: index + 1,
             total: records.length,
@@ -4329,6 +5589,7 @@
             button.setAttribute('data-relationship-key', relationship.key);
             button.setAttribute('data-relationship-from', relationship.from);
             button.setAttribute('data-relationship-to', relationship.to);
+            if (relationship.detail) button.setAttribute('aria-description', relationship.detail);
             if (relationship.id) button.setAttribute('data-relationship-id', relationship.id);
             button.setAttribute('aria-label', viewerText('viewer.passport.relationship.row', {
               group: group.label,
@@ -5272,6 +6533,7 @@
       var fitCards = svg && svg.hasAttribute('data-reader-fit-cards');
       var widthFirstReading = readerFit === 'width-first';
       var automaticSequence = widthFirstReading && svg.hasAttribute('data-sequence-column-fit');
+      var automaticLifecycle = widthFirstReading && svg.hasAttribute('data-lifecycle-layout');
       var readingScroll = widthFirstReading;
       var measuredHeightFit = readerFit === 'intrinsic-height' || widthFirstReading;
       var frame = 0;
@@ -5283,6 +6545,7 @@
       // from fixed heights alone would widen again and oscillate; only a
       // resize lifts the cap.
       var settledCap = 0;
+      var sequenceShellFloor = 0;
       var WIDE_RATIO = 1.55;
       var MIN_DESKTOP_WIDTH = 1024;
       var MIN_READER_WIDTH = 960;
@@ -5396,6 +6659,10 @@
           (!window.matchMedia || !window.matchMedia('print').matches)
         );
       }
+      function resetWidthLimits() {
+        settledCap = 0;
+        sequenceShellFloor = 0;
+      }
       function clear() {
         html.style.removeProperty('--archify-reader-width');
         html.style.removeProperty('--archify-diagram-max-width');
@@ -5407,7 +6674,7 @@
         setRail(false);
         lastWidth = 0;
         automaticAreaHeight = 0;
-        settledCap = 0;
+        resetWidthLimits();
         clearLegend();
       }
       function clearLegend() {
@@ -5509,14 +6776,31 @@
       function chromeMetrics() {
         var bodyStyle = window.getComputedStyle(body);
         var diagramStyle = window.getComputedStyle(diagram);
+        var diagramTop = number(diagramStyle.paddingTop) + number(diagramStyle.borderTopWidth);
         return {
           bodyX: number(bodyStyle.paddingLeft) + number(bodyStyle.paddingRight),
           bodyY: number(bodyStyle.paddingTop) + number(bodyStyle.paddingBottom),
           diagramX: number(diagramStyle.paddingLeft) + number(diagramStyle.paddingRight) +
             number(diagramStyle.borderLeftWidth) + number(diagramStyle.borderRightWidth),
-          diagramY: number(diagramStyle.paddingTop) + number(diagramStyle.paddingBottom) +
-            number(diagramStyle.borderTopWidth) + number(diagramStyle.borderBottomWidth)
+          diagramTop: diagramTop,
+          diagramY: diagramTop + number(diagramStyle.paddingBottom) + number(diagramStyle.borderBottomWidth)
         };
+      }
+      function sequenceContentScale(chrome) {
+        if (!legend || legend.hasAttribute('hidden')) return 0;
+        var style = window.getComputedStyle(legend);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return 0;
+        // getBBox ignores the temporary corner placement and camera transform.
+        // Measure the stage origin in document coordinates, even when scrolled.
+        var box = legend.getBBox();
+        // Text hinting can move the same baseline by a fraction of a unit as
+        // the SVG resizes. Snap it once in source units to avoid width jitter.
+        var canonicalLegendBottom = Math.round(box.y + box.height - viewBox.y);
+        if (!(box.width > 0 && box.height > 0 && canonicalLegendBottom > 0)) return 0;
+        var diagramContentTop = diagram.getBoundingClientRect().top + window.scrollY + chrome.diagramTop;
+        var available = window.innerHeight - diagramContentTop;
+        if (available < canonicalLegendBottom) return 0;
+        return Math.max(1, (available - SAFE_BOTTOM_GAP) / canonicalLegendBottom);
       }
       // `width` is the diagram's reading width. The page shell never narrows
       // below the desktop reader floor, so a narrow, tall diagram keeps a
@@ -5525,24 +6809,29 @@
         var rounded = Math.max(Math.ceil(minWidth || 0), Math.round(width));
         var changed = Math.abs(rounded - lastWidth) >= 1;
         lastWidth = rounded;
-        var shellFloor = Math.min(MIN_READER_WIDTH, Math.max(0, window.innerWidth - chromeMetrics().bodyX));
-        html.style.setProperty('--archify-reader-width', Math.max(rounded, shellFloor) + 'px');
+        var chrome = chromeMetrics();
+        var shellFloor = Math.min(MIN_READER_WIDTH, Math.max(0, window.innerWidth - chrome.bodyX));
+        var shellWidth = Math.max(rounded, shellFloor, sequenceShellFloor);
+        html.style.setProperty('--archify-reader-width', shellWidth + 'px');
         var railShare = html.getAttribute('data-reader-rail') === 'true' ? RAIL_WIDTH + RAIL_GAP : 0;
-        var diagramWidth = Math.max(1, rounded - railShare - chromeMetrics().diagramX);
+        var diagramWidth = Math.max(1, rounded - railShare - chrome.diagramX);
         // The SVG takes the narrower reading width. With first-screen cards,
         // let the stage follow that SVG's height and leave room for the notes.
         var automaticWidthCap = measuredHeightFit && viewBox && viewBox.width > 0
           ? viewBox.width * MAX_AUTOMATIC_SCALE : 0;
         var capped = automaticWidthCap > 0 && diagramWidth > automaticWidthCap;
         if (capped) diagramWidth = automaticWidthCap;
-        if (capped && !fitBottomCards()) {
+        // The natural SVG already includes the Lifecycle legend. Keep the
+        // dock's measured padding, without centering a short run in empty space.
+        var lifecycleFits = automaticLifecycle && diagramWidth / ratio + chrome.diagramY <= automaticAreaHeight;
+        if (capped && !fitBottomCards() && !lifecycleFits) {
           html.style.setProperty('--archify-diagram-min-height', automaticAreaHeight + 'px');
           html.setAttribute('data-reader-area', 'true');
         } else {
           html.style.removeProperty('--archify-diagram-min-height');
           html.removeAttribute('data-reader-area');
         }
-        if (diagramWidth < Math.max(rounded, shellFloor) - railShare - chromeMetrics().diagramX) {
+        if (diagramWidth < shellWidth - railShare - chrome.diagramX) {
           html.style.setProperty('--archify-diagram-max-width', diagramWidth + 'px');
           html.setAttribute('data-reader-narrow', 'true');
         } else {
@@ -5639,7 +6928,8 @@
         var fixedHeight = chrome.bodyY + chrome.diagramY + SAFE_BOTTOM_GAP +
           outerHeight(header) + stackedBelow;
         var availableSvgHeight = Math.max(1, window.innerHeight - fixedHeight);
-        var desiredWidth = availableSvgHeight * ratio + chrome.diagramX + (docked ? railExtra : 0);
+        var diagramChromeX = chrome.diagramX + (docked ? railExtra : 0);
+        var desiredWidth = availableSvgHeight * ratio + diagramChromeX;
         // Compact automatic sequences fit the first screen without shrinking
         // their authored text. Longer sequences retain reading width and page
         // scroll; other width-first families keep their existing strategy.
@@ -5647,10 +6937,25 @@
         // optional bottom gap may yield to the source-text floor; otherwise
         // a late header reflow can select an enlarged, scrolling diagram
         // even though its original size still fits the screen.
-        var sequenceFits = automaticSequence && Math.min(desiredWidth + SAFE_BOTTOM_GAP * ratio, maxWidth) >=
-          readableWidth + (docked ? railExtra : 0);
+        var sourceWidth = readableWidth + (docked ? railExtra : 0);
+        var sourceWidthFits = automaticSequence && sourceWidth <= maxWidth;
+        var sequenceFits = sourceWidthFits && desiredWidth + SAFE_BOTTOM_GAP * ratio >= sourceWidth;
         readingScroll = widthFirstReading && !sequenceFits;
-        if (readingScroll) desiredWidth = maxWidth;
+        if (readingScroll) {
+          desiredWidth = maxWidth;
+          // Let the dock and notes scroll when the canonical legend and all
+          // messages above it can still fit at source size or larger.
+          if (sourceWidthFits) {
+            settledCap = 0;
+            var maxContentScale = sequenceContentScale(chrome);
+            if (maxContentScale >= 1) {
+              // Keep the header wide through settling. Otherwise the title
+              // can rewrap and alternate between full-stage and content fit.
+              sequenceShellFloor = maxWidth;
+              desiredWidth = Math.min(maxWidth, Math.floor(viewBox.width * maxContentScale + diagramChromeX));
+            }
+          }
+        }
         // Only a binding enlargement cap needs a separate normal reader area.
         // Uncapped diagrams keep their existing natural height and Chrome fit.
         automaticAreaHeight = availableSvgHeight + chrome.diagramY;
@@ -5698,7 +7003,7 @@
       archifyLayoutOwners.reader = { schedule: schedule, pending: layoutPending, snapshot: stableSnapshot };
 
       window.addEventListener('resize', function () {
-        settledCap = 0;
+        resetWidthLimits();
         schedule();
       }, { passive: true });
       window.addEventListener('load', schedule, { once: true });
@@ -5718,7 +7023,7 @@
       // applies them without reloading.
       function chooseRail(key, value) {
         writePreference(key, value);
-        settledCap = 0;
+        resetWidthLimits();
         schedule();
       }
       function collapseRail() {
@@ -5761,10 +7066,22 @@
        ============================================================ */
     Archify.viewerChromeLayout = (function () {
       var html = document.documentElement;
+      var toolbar = document.querySelector('.toolbar');
+      var header = document.querySelector('.container > .header');
+      var row = header && header.querySelector('.header-row');
+      var title = row && row.querySelector('h1');
       var container = document.querySelector('.diagram-container');
       var svg = container && container.querySelector(':scope > svg');
       var nav = container && container.querySelector('.diagram-nav');
       var legend = svg && svg.querySelector('[data-legend]');
+      var diagramType = svg && svg.dataset.diagramType;
+      var architecture = diagramType === 'architecture' || (svg && !diagramType && svg.dataset.readerPrimaryText === '14');
+      var workflow = diagramType === 'workflow' || (svg && !diagramType && !architecture &&
+        Boolean(svg.querySelector('[data-composition-frame-kind="lane"]')));
+      var sequence = diagramType === 'sequence' || (svg && !diagramType && svg.hasAttribute('data-sequence-column-fit'));
+      var checkDiagramContent = architecture || workflow || sequence ||
+        ['class', 'erd', 'tree'].includes(diagramType) ||
+        (svg && !diagramType && svg.matches('[data-class-ui], [data-erd-ui], [data-tree-ui]'));
       var frame = 0;
       var settleFrame = 0;
       var reserve = 0;
@@ -5777,6 +7094,32 @@
       var probeFallbackReserve = 0;
       var lastReceipt = null;
       var SAFE_GAP = 10;
+      // One lift check per frame. If a dense stage exceeds the measurement
+      // budget, keep the dock in its scrollable slot below the SVG.
+      var MAX_DOCK_OBSTACLES = 512;
+      // 13-menus.css switches to the mobile toolbar at max-width: 720px.
+      var MOBILE_MAX_WIDTH = 720;
+      // Keep room for a line of twelve full-width characters before stacking.
+      var MIN_TITLE_EM = 12;
+
+      function fitHeader() {
+        if (!toolbar || !title || window.innerWidth <= MOBILE_MAX_WIDTH) return;
+        var tools = toolbar.getBoundingClientRect();
+        if (!usable(tools)) return;
+        var headerRect = header.getBoundingClientRect();
+        var gap = parseFloat(window.getComputedStyle(row).columnGap);
+        var space = Math.max(0, Math.ceil(headerRect.right - tools.left + gap));
+        // Keep the CSS fallback as a floor for stacking, even when the toolbar is above the title.
+        var defaultSpace = Number(window.getComputedStyle(header).getPropertyValue('--archify-toolbar-reserve-rem'))
+          * parseFloat(window.getComputedStyle(html).fontSize);
+        // The fit-content row includes the dot, gaps and any localized preset badge.
+        var extras = row.getBoundingClientRect().width - title.getBoundingClientRect().width;
+        var minimum = MIN_TITLE_EM * parseFloat(window.getComputedStyle(title).fontSize) + extras;
+        var stack = header.clientWidth - Math.max(defaultSpace, space) < minimum;
+        header.style.setProperty('--archify-toolbar-space', space + 'px');
+        header.style.setProperty('--archify-toolbar-height', tools.height + 'px');
+        header.toggleAttribute('data-toolbar-above', stack);
+      }
 
       function visible(element) {
         if (!element || element.hidden) return false;
@@ -5837,7 +7180,7 @@
       function eligible() {
         return Boolean(
           container && svg && nav &&
-          window.innerWidth > 720 &&
+          window.innerWidth > MOBILE_MAX_WIDTH &&
           html.getAttribute('data-embed') !== 'true' &&
           (!window.matchMedia || !window.matchMedia('print').matches) &&
           visible(nav)
@@ -5927,13 +7270,37 @@
         }
         return true;
       }
-      function coversArchitecture(dock, amount) {
-        if (window.scrollY > 1 || (svg.dataset.diagramType !== 'architecture' && svg.dataset.readerPrimaryText !== '14')) return false;
+      function visibleDiagramContent(element) {
+        // Detail levels can hide the entire label group while its children still have bounds.
+        for (var part = element; part; part = part.parentElement) {
+          var style = window.getComputedStyle(part);
+          if (part.hasAttribute('hidden') || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+          if (part === svg) break;
+        }
+        return true;
+      }
+      function coversDiagram(dock, amount) {
         var lifted = { left: dock.left, right: dock.right, top: dock.top - amount, bottom: dock.bottom - amount };
+        // A lifted dock can reach the legend even when its resting slot is clear.
+        if (visible(legend) && intersectionArea(lifted, legend.getBoundingClientRect())) return true;
+        if (!checkDiagramContent) return false;
         if (!intersectionArea(lifted, protectedStageRect())) return false;
-        var content = svg.querySelectorAll('g[data-node-id], g[data-edge-from] > rect, [data-boundary-label]');
-        if (Array.from(content).some(function (element) { return intersectionArea(lifted, element.getBoundingClientRect()) > 0; })) return true;
-        return Array.from(svg.querySelectorAll('path[data-composition-points]')).some(function (edge) {
+        // Measure cards and labels, leaving empty lanes and segments available.
+        // Sequence activation bars have their own masks at the SVG root.
+        var content = svg.querySelectorAll(architecture
+          ? 'g[data-node-id], g[data-edge-from] > rect, [data-boundary-label]'
+          : 'g[data-node-id] > rect, g[data-edge-from] rect, text' + (sequence ? ', :scope > rect.c-mask' : ''));
+        if (content.length > MAX_DOCK_OBSTACLES) return true;
+        if (Array.prototype.some.call(content, function (element) {
+          return intersectionArea(lifted, element.getBoundingClientRect()) > 0 && visibleDiagramContent(element);
+        })) return true;
+        // Sequence puts the endpoints on the message group. Transparent
+        // hit targets copy the route points but omit data-edge-from.
+        var routes = svg.querySelectorAll(architecture
+          ? 'path[data-composition-points]'
+          : 'path[data-edge-from][data-composition-points], g[data-edge-from] path[data-composition-points]');
+        if (content.length + routes.length > MAX_DOCK_OBSTACLES) return true;
+        return Array.prototype.some.call(routes, function (edge) {
           var matrix = edge.getScreenCTM();
           if (!matrix) return false;
           var scale = Math.max(Math.hypot(matrix.a, matrix.b), Math.hypot(matrix.c, matrix.d));
@@ -5943,7 +7310,7 @@
             var coords = point.split(',').map(Number);
             return [matrix.a * coords[0] + matrix.c * coords[1] + matrix.e, matrix.b * coords[0] + matrix.d * coords[1] + matrix.f];
           });
-          return points.slice(1).some(function (end, index) {
+          var reachesDock = points.slice(1).some(function (end, index) {
             var start = points[index];
             // On short approaches a wide arrowhead can extend past the
             // last corner. Include that overhang as well as the stroke.
@@ -5952,6 +7319,7 @@
               : pad;
             return segmentReachesDock(start, end, lifted, margin);
           });
+          return reachesDock && visibleDiagramContent(edge);
         });
       }
       function updateLift() {
@@ -5961,7 +7329,7 @@
           var rest = restingNavRect();
           var box = container.getBoundingClientRect();
           next = Math.round(Math.max(0, Math.min(rest.bottom - (window.innerHeight - 16), rest.top - box.top - 16)));
-          if (next && coversArchitecture(rest, next)) next = 0;
+          if (next && coversDiagram(rest, next)) next = 0;
         }
         if (next === lift) return;
         lift = next;
@@ -5973,6 +7341,7 @@
       }
       function measure() {
         frame = 0;
+        fitHeader();
         scheduleLift();
         if (probingBaseline) return null;
         if (!eligible()) return clear({ preserveBaseline: !cameraAtBaseline() });
@@ -6118,7 +7487,7 @@
       if (document.fonts && document.fonts.ready) document.fonts.ready.then(reprobe).catch(function () {});
       if (typeof ResizeObserver === 'function') {
         var resizeObserver = new ResizeObserver(schedule);
-        [nav, svg, legend].forEach(function (element) { if (element) resizeObserver.observe(element); });
+        [toolbar, header, nav, svg, legend].forEach(function (element) { if (element) resizeObserver.observe(element); });
         // Camera zoom changes outer page flow without changing intrinsic SVG
         // size. Follow that box for dock placement, independently of scrolling
         // and the baseline stage-rail measurement.
@@ -6389,6 +7758,7 @@
           var rendered = sampleRenderedState();
           syncPageFlow(rendered);
           clipToViewport(rendered);
+          if (Archify.directEdit && Archify.directEdit.active()) Archify.directEdit.schedulePosition();
           if (Archify.radar && Archify.radar.isOpen()) Archify.radar.sync();
           if (Archify.readerLayout && typeof Archify.readerLayout.syncLegend === 'function') Archify.readerLayout.syncLegend();
           if (!cameraSettled(rendered)) clipFrame = requestAnimationFrame(sample);
@@ -6585,13 +7955,25 @@
         }
         return wanted;
       }
+      // getBBox omits the group's own transform. Cancel the root viewport
+      // transform so edits are measured in diagram units at any camera zoom.
+      function diagramBounds(node) {
+        try {
+          const box = node.getBBox();
+          const matrix = svg.getCTM().inverse().multiply(node.getCTM());
+          const x = box.x, y = box.y, right = x + box.width, bottom = y + box.height;
+          const corners = [[x, y], [right, y], [right, bottom], [x, bottom]]
+            .map(([cx, cy]) => new DOMPoint(cx, cy).matrixTransform(matrix));
+          const xs = corners.map(point => point.x), ys = corners.map(point => point.y);
+          const left = Math.min(...xs), top = Math.min(...ys);
+          return new DOMRect(left, top, Math.max(...xs) - left, Math.max(...ys) - top);
+        } catch (_) { return null; }
+      }
       function boxesFor(ids, includeNeighbors) {
         var wanted = semanticIds(ids, includeNeighbors);
         return Array.prototype.slice.call(svg.querySelectorAll('[data-node-id]'))
           .filter(function (node) { return wanted[node.getAttribute('data-node-id')]; })
-          .map(function (node) {
-            try { return node.getBBox(); } catch (_) { return null; }
-          })
+          .map(diagramBounds)
           .filter(Boolean);
       }
       function frameDesktop(ids, options) {
@@ -6762,7 +8144,8 @@
       outBtn.addEventListener('click', function () { zoom(state.scale - 0.25); });
       resetBtn.addEventListener('click', reset);
       container.addEventListener('pointerdown', function (event) {
-        if (state.scale <= 1 || event.button !== 0 || event.target.closest('.diagram-nav, .focus-chip, .node-finder, .diagram-guide, .overview-map, .route-probe, .semantic-lens') || event.target.closest('[data-node-id]') || event.target.closest('[data-relationship-hit-key]')) return;
+        if (state.scale <= 1 || event.button !== 0 || event.target.closest('.diagram-nav, .focus-chip, .node-finder, .diagram-guide, .overview-map, .route-probe, .semantic-lens')) return;
+        if (event.target.closest('[data-node-id], [data-relationship-hit-key]') && !document.documentElement.hasAttribute('data-edit-pan')) return;
         interruptCamera();
         drag = { startX: event.clientX, startY: event.clientY, x: state.x, y: state.y, moved: false };
         container.classList.add('is-panning');
@@ -6811,6 +8194,7 @@
         zoomIn: function () { zoom(state.scale + 0.25); },
         zoomOut: function () { zoom(state.scale - 0.25); },
         reset: reset,
+        diagramBounds: diagramBounds,
         reveal: reveal,
         centerAt: centerAt,
         logicalViewport: logicalViewport,
@@ -6876,8 +8260,7 @@
         nodeLayer.textContent = '';
         nodes = [];
         Array.prototype.forEach.call(diagram.querySelectorAll('[data-node-id]'), function (node) {
-          var box;
-          try { box = node.getBBox(); } catch (_) { box = null; }
+          var box = Archify.view.diagramBounds(node);
           if (!box || box.width <= 0 || box.height <= 0) return;
           var id = node.getAttribute('data-node-id');
           var rect = document.createElementNS(namespace, 'rect');
@@ -7579,10 +8962,10 @@
         return count;
       }
 
-      var items = Array.prototype.map.call(svg.querySelectorAll('[data-node-id]'), function (node) {
+      function itemFor(node) {
         var id = node.getAttribute('data-node-id');
         var label = node.getAttribute('data-node-label') || (node.getAttribute('aria-label') || id).replace(/^Focus\s+/, '');
-        var text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        var text = [node.textContent, node.getAttribute('data-node-detail')].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
         var sublabel = node.getAttribute('data-node-sublabel') || '';
         var context = node.getAttribute('data-node-context') || '';
         var tag = node.getAttribute('data-node-tag') || '';
@@ -7605,7 +8988,25 @@
           search: (id + ' ' + label + ' ' + type + ' ' + sublabel + ' ' + context + ' ' + tag + ' ' + sourceSearch + ' ' + text).toLowerCase() + ' ' + brand.toLowerCase(),
           node: node
         };
+      }
+
+      var items = Array.from(svg.querySelectorAll('[data-node-id]'), itemFor);
+      var detailedEdges = new Map();
+      svg.querySelectorAll('[data-edge-key][data-edge-detail]').forEach(function (edge) {
+        var key = edge.getAttribute('data-edge-key');
+        var endpoints = edge.getAttribute('data-edge-from') + ' → ' + edge.getAttribute('data-edge-to');
+        var label = edge.getAttribute('data-edge-label') || endpoints;
+        var id = '#' + (edge.getAttribute('data-edge-id') || (Number(key) + 1));
+        var value = edge.getAttribute('data-edge-detail');
+        detailedEdges.set(id, { id: id, key: key, label: label, type: 'relationship', links: 1,
+          sublabel: value, context: endpoints, search: [label, id, endpoints, value].join(' ').toLowerCase() });
       });
+      function refreshNode(node) {
+        var index = items.findIndex(item => item.node === node);
+        if (index < 0) return;
+        items[index] = itemFor(node);
+        if (!panel.hidden) render(input.value);
+      }
 
       function resultButtons() {
         return Array.prototype.slice.call(results.querySelectorAll('.node-finder-result'));
@@ -7623,7 +9024,7 @@
       }
 
       function availableItems() {
-        if (!context.allowedIds) return items.slice();
+        if (!context.allowedIds) return context.kind === 'focus' ? items.concat(Array.from(detailedEdges.values())) : items.slice();
         return items.filter(function (item) { return context.allowedIds.indexOf(item.id) !== -1; });
       }
 
@@ -7636,6 +9037,11 @@
       }
 
       function select(id) {
+        var edge = detailedEdges.get(id);
+        if (edge && context.kind === 'focus') {
+          close({ restoreFocus: false });
+          return Archify.focus.inspectRelationship(edge.key, { toggle: false });
+        }
         var item = items.find(function (candidate) { return candidate.id === id; });
         if (!item) return false;
         // The Node Index also calls select() while the Finder is closed.
@@ -7785,6 +9191,7 @@
 
       render('');
       return {
+        refreshNode: refreshNode,
         open: open,
         close: close,
         toggle: toggle,
@@ -7818,6 +9225,20 @@
         var shape = node.querySelector('[class*="c-"]:not(.c-mask)');
         var match = shape && /(?:^|\s)c-([a-z]+)/.exec(shape.getAttribute('class') || '');
         return match && TONES.indexOf(match[1]) !== -1 ? match[1] : 'external';
+      }
+      function refreshNode(node) {
+        var button = buttons[node.getAttribute('data-node-id')];
+        if (!button) return;
+        button.style.setProperty('--outline-tone', 'var(--' + tone(node) + '-stroke)');
+        button.querySelector('strong').textContent = node.getAttribute('data-node-label');
+        var detail = button.querySelector('small');
+        var sublabel = node.getAttribute('data-node-sublabel');
+        if (sublabel) {
+          if (!detail) detail = button.appendChild(document.createElement('small'));
+          detail.textContent = sublabel;
+        } else if (detail) detail.remove();
+        var heading = button.closest('.node-outline-group')?.querySelector('.node-outline-heading > span');
+        if (heading) heading.textContent = (node.getAttribute('data-node-context') || '').split(' \u203a ')[0];
       }
       function preview(id) {
         if (Archify.intentTrace && typeof Archify.intentTrace.show === 'function') Archify.intentTrace.show(id);
@@ -7873,26 +9294,18 @@
           button.type = 'button';
           button.className = 'node-outline-item';
           button.setAttribute('data-outline-node', id);
-          button.style.setProperty('--outline-tone', 'var(--' + tone(node) + '-stroke)');
           var dot = document.createElement('span');
           dot.className = 'node-outline-dot';
           dot.setAttribute('aria-hidden', 'true');
-          var label = document.createElement('strong');
-          label.textContent = node.getAttribute('data-node-label');
           button.appendChild(dot);
-          button.appendChild(label);
-          var sublabel = node.getAttribute('data-node-sublabel');
-          if (sublabel) {
-            var detail = document.createElement('small');
-            detail.textContent = sublabel;
-            button.appendChild(detail);
-          }
+          button.appendChild(document.createElement('strong'));
           button.addEventListener('pointerenter', function () { preview(id); });
           button.addEventListener('focus', function () { preview(id); });
           button.addEventListener('pointerleave', clearPreview);
           button.addEventListener('blur', clearPreview);
           button.addEventListener('click', function () { select(id); });
           buttons[id] = button;
+          refreshNode(node);
           item.appendChild(button);
           items.appendChild(item);
         });
@@ -7931,7 +9344,7 @@
       syncCurrent();
       if (Archify.readerLayout && typeof Archify.readerLayout.schedule === 'function') Archify.readerLayout.schedule();
 
-      return { count: nodes.length, select: select };
+      return { count: nodes.length, select: select, refreshNode: refreshNode };
     })();
 
 
@@ -9795,7 +11208,7 @@
           return;
         }
         var action = actionForKey(event.key.length === 1 ? event.key.toLowerCase() : event.key);
-        if (!action) return;
+        if (!action || (action === 'export' && event.shiftKey)) return;
         event.preventDefault();
         event.stopPropagation();
         execute(action);
@@ -9822,12 +11235,1746 @@
       };
     })();
 
+    /* Standalone, opt-in editing. Keep authored geometry, live previews and
+       committed values separate. Reading never indexes or restores a draft. */
+    Archify.directEdit = (function () {
+      const html = document.documentElement;
+      const svg = document.querySelector('.diagram-container > svg');
+      const fixedLayout = svg.matches('[data-sequence-column-fit], [data-timeline-ui], [data-waterfall-ui]');
+      const byId = id => document.getElementById(id);
+      const message = name => viewerText('viewer.edit.' + name);
+      const button = byId('btn-direct-edit');
+      const bar = byId('direct-edit-bar');
+      const input = byId('direct-edit-input');
+      const undoButton = byId('edit-undo');
+      const redoButton = byId('edit-redo');
+      const resetButton = byId('edit-reset');
+      const patchButton = byId('edit-patch');
+      const copyButton = byId('edit-copy');
+      const importButton = byId('edit-import');
+      const file = byId('edit-file');
+      const doneButton = byId('edit-done');
+      const nodePanel = byId('direct-edit-node');
+      const edgePanel = byId('direct-edit-edge');
+      const alignPanel = byId('direct-edit-align');
+      const toneButton = byId('edit-tone');
+      const swatches = byId('edit-swatches');
+      const visibility = byId('edit-visibility');
+      const styleButton = byId('edit-style');
+      const help = byId('direct-edit-help');
+      const files = byId('direct-edit-files');
+      const draft = byId('direct-edit-draft');
+      const status = byId('direct-edit-status');
+      const compact = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 720px)') : null;
+      const tones = Archify.sketchSurface.tones;
+      const nodes = new Map();
+      const edges = new Map();
+      const groups = new Map();
+      const labels = new Map();
+      const branches = [];
+      const composites = [];
+      const junctions = [];
+      let trunks, unbundled = false;
+      const selection = new Set();
+      const undoStack = [];
+      const redoStack = [];
+      const origin = { dx: 0, dy: 0 };
+      let session = null;
+      let drag = null;
+      let editing = null;
+      let selectedEdge = null;
+      let overlay, rings, guides, marquee;
+      let popup, popover, statusTimer, draftKey, ownKey, pendingDraft;
+      const otherDrafts = [];
+      let space = false;
+      let positionFrame = 0;
+
+      function active() { return session !== null; }
+      function restore(el, name, value) {
+        if (value == null) el.removeAttribute(name);
+        else el.setAttribute(name, value);
+      }
+      function shape(tag, attrs) {
+        const el = document.createElementNS(svg.namespaceURI, tag);
+        for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+        return el;
+      }
+      function round(value) { return Math.round(value * 1000) / 1000; }
+      function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
+      function diagramTitle() {
+        const title = svg.querySelector('#archify-diagram-title') || document.querySelector('.header h1');
+        return title ? title.textContent : document.title;
+      }
+      function edgeId(el) { return el.dataset.edgeId || el.dataset.edgeKey; }
+      function indexDiagram() {
+        svg.querySelectorAll('g[data-node-id]').forEach(el => {
+          const card = el.querySelector(':scope > rect[data-animate="node"], :scope > rect[class*="c-"]:not(.c-mask)');
+          const tone = tones.find(name => card?.classList.contains('c-' + name));
+          const node = {
+            id: el.dataset.nodeId, el, card: card || el, transform: el.getAttribute('transform'),
+            links: [], base: { ...origin, ...(tone && { tone }) }
+          };
+          nodes.set(node.id, node);
+          registerLabel(node, 'label', el.querySelector(':scope > text[data-node-label]'));
+          registerLabel(node, 'sublabel', el.querySelector(':scope > text.t-muted[data-detail="context"]:not([data-node-step])'));
+          if (!node.sublabel && !el.hasAttribute('data-node-sublabel')) prepareSecondLine(node);
+        });
+        svg.querySelectorAll('g[data-tree-toggle]').forEach(toggle => {
+          const node = nodes.get(toggle.dataset.treeToggle);
+          if (node) node.toggle = toggle;
+        });
+        svg.querySelectorAll('[data-edge-from][data-edge-to]').forEach(el => {
+          // Paths and their plates can live in different painting layers.
+          const id = edgeId(el);
+          if (id == null) return;
+          if (!edges.has(id)) {
+            const from = nodes.get(el.dataset.edgeFrom);
+            const to = nodes.get(el.dataset.edgeTo);
+            const edge = { id, from, to, parts: [], base: { label: '', hidden: false } };
+            edges.set(id, edge);
+            if (from) from.links.push(edge);
+            if (to && to !== from) to.links.push(edge);
+          }
+          const edge = edges.get(id);
+          edge.parts.push(el);
+          const path = el.matches('path') ? el : el.querySelector('path[data-composition-points]');
+          if (path) {
+            edge.path = path;
+            edge.pathStyle = path.getAttribute('style');
+            // A return role can be drawn as a solid emphasis link.
+            edge.base.dashed = getComputedStyle(path).strokeDasharray !== 'none';
+            edge.points = (path.dataset.compositionPoints || '').split(';').filter(Boolean).map(pair => pair.split(',').map(Number));
+          }
+          // Sequence nests its plate beside the message path and note.
+          const text = el.querySelector(':scope > text:not([data-detail]), :scope > g[data-detail] > text') ||
+            el.querySelector(':scope > text[data-detail="fine"]');
+          if (text) {
+            edge.plate = text.parentElement;
+            edge.pill = edge.plate.querySelector(':scope > rect.c-mask');
+            edge.visibility = edge.pill?.getAttribute('visibility');
+            registerLabel(edge, 'label', text);
+          }
+        });
+        svg.querySelectorAll('[data-relationship-hit-key]').forEach(hit => {
+          const edge = edges.get(hit.dataset.relationshipId || hit.dataset.relationshipHitKey);
+          if (edge) edge.hit = hit;
+        });
+        trunks = Array.from(svg.querySelectorAll('path')).filter(path => path.dataset.erTrunk !== undefined);
+        if (trunks.length) edges.forEach(edge => {
+          const source = edge.path?.getAttribute('d');
+          if (source?.includes(' M ')) branches.push({ edge, source });
+        });
+        indexGroups();
+        indexComposites();
+        indexJunctions();
+        for (const collection of [nodes, edges, groups]) collection.forEach(owner => { owner.state = owner.base; });
+        draftKey = storageKey();
+      }
+
+      // A lifecycle composite paints several semantic transitions on top of
+      // one another. Their common exit belongs to the frame, not a single
+      // state. Keep the original insets as its member bounds change.
+      function indexComposites() {
+        svg.querySelectorAll('rect[data-lifecycle-frame]').forEach(rect => {
+          const box = bounds(rect);
+          const exits = Array.from(edges.values()).filter(edge => {
+            if (!edge.path?.hasAttribute('data-composition-junction') || !edge.from || !edge.points.length) return false;
+            const [x, y] = edge.points[0];
+            return x >= box.left && x <= box.right && Math.abs(y - box.bottom) < 0.01;
+          });
+          if (!exits.length) return;
+          const members = Array.from(new Set(exits.map(edge => edge.from)), node => ({ node, box: bounds(node.card) }));
+          const original = ['x', 'y', 'width', 'height'].map(name => [name, rect.getAttribute(name)]);
+          const frame = { rect, box, original, exits, members, start: union(members.map(m => m.box)), offset: origin };
+          composites.push(frame);
+          for (const edge of exits) {
+            edge.frame = frame;
+            // Sketch uses a different stroke seed for each semantic link.
+            edge.shared = exits.filter(other => other.to === edge.to &&
+              other.path.dataset.compositionPoints === edge.path.dataset.compositionPoints);
+            if (!edge.label) {
+              edge.labelOwner = edge.shared.find(other => other.label);
+              edge.metadata = edge.path.getAttribute('data-edge-label');
+            }
+          }
+        });
+      }
+      // A connector junction dot marks where two routes leave one shared
+      // stem. Once a member route moves the stem no longer exists, so the dot
+      // stays hidden until every member returns to its authored geometry.
+      function indexJunctions() {
+        const byKey = new Map();
+        edges.forEach(edge => edge.parts.forEach(part => {
+          if (part.dataset.edgeKey != null) byKey.set(part.dataset.edgeKey, edge);
+        }));
+        svg.querySelectorAll('circle[data-junction-keys]').forEach(dot => {
+          const members = dot.dataset.junctionKeys.split(' ').map(key => byKey.get(key)).filter(Boolean);
+          if (members.length) junctions.push({ dot, members, visibility: dot.getAttribute('visibility') });
+        });
+      }
+      function syncJunctions() {
+        for (const { dot, members, visibility } of junctions) {
+          const moved = members.some(edge => endpoint(edge.from) !== origin || endpoint(edge.to) !== origin
+            || (edge.frame && edge.frame.offset !== origin));
+          restore(dot, 'visibility', moved ? 'hidden' : visibility);
+        }
+      }
+      function syncComposites(routes) {
+        for (const frame of composites) {
+          const { members, exits, start, rect, box } = frame;
+          // Only one transition owns the painted label. The converter also
+          // reads metadata from its coincident paths, including hidden ones.
+          for (const edge of exits) {
+            if (!edge.labelOwner || edge.state.label) continue;
+            const owner = edge.labelOwner;
+            const omit = owner.state.hidden || owner.state.label !== owner.base.label;
+            // Keep the attribute in place so Undo preserves XML order.
+            if (edge.metadata != null) edge.path.setAttribute('data-edge-label', omit ? '' : edge.metadata);
+          }
+          if (!exits.some(edge => routes.has(edge))) continue;
+          exits.forEach(edge => routes.add(edge));
+          if (members.every(m => endpoint(m.node) === origin)) {
+            frame.offset = origin;
+            frame.original.forEach(([name, value]) => restore(rect, name, value));
+            continue;
+          }
+          const now = union(members.map(({ node, box }) => {
+            const { dx, dy } = node.state;
+            return { left: box.left + dx, top: box.top + dy, right: box.right + dx, bottom: box.bottom + dy };
+          }));
+          const left = now.left - start.left, right = now.right - start.right;
+          const top = now.top - start.top, bottom = now.bottom - start.bottom;
+          frame.offset = { dx: (left + right) / 2, dy: bottom };
+          rect.setAttribute('x', round(box.left + left));
+          rect.setAttribute('y', round(box.top + top));
+          rect.setAttribute('width', round(box.right - box.left + right - left));
+          rect.setAttribute('height', round(box.bottom - box.top + bottom - top));
+        }
+      }
+      function indexGroups() {
+        function add(id, text, parts, box) {
+          if (!text || labels.has(text) || groups.has(id)) return;
+          const group = { id, parts, box, base: {} };
+          groups.set(id, group);
+          registerLabel(group, 'label', text);
+        }
+        const frames = new Map();
+        svg.querySelectorAll('rect[data-composition-frame-id]').forEach(rect => {
+          const id = rect.dataset.compositionFrameId;
+          frames.set(id, rect);
+          // Workflow headings follow their frame, skipping sketch decoration
+          // and the inset border of an exception lane.
+          if (!['lane', 'group', 'stage'].includes(rect.dataset.compositionFrameKind)) return;
+          let next = rect.nextElementSibling;
+          while (next?.matches('[data-sketch-art], rect[data-composition-frame-kind="exception-lane"]')) {
+            next = next.nextElementSibling;
+          }
+          if (next?.matches('text')) add(id, next, [rect], rect);
+        });
+        svg.querySelectorAll('g[data-group-id], g[data-composition-frame-id], g[data-segment-id], g[data-timeline-lane], g[data-domain-band]').forEach(el => {
+          const id = el.dataset.groupId ?? el.dataset.compositionFrameId ?? el.dataset.segmentId ??
+            el.dataset.timelineLane ?? el.dataset.domainBand;
+          const text = el.querySelector(':scope > text[data-boundary-label], :scope > text[data-group-label], :scope > text');
+          add(id, text, [el, frames.get(id)].filter(Boolean), el.querySelector(':scope > rect.c-mask'));
+        });
+        svg.querySelectorAll('rect.phase-chip + text').forEach((text, i) => {
+          add('phase-' + i, text, [], text.previousElementSibling);
+        });
+        // Finder and the outline use authored context segments. Only bind
+        // exact, unambiguous names, never replace arbitrary substrings.
+        const names = new Map();
+        groups.forEach(group => {
+          const title = group.base.label;
+          for (const name of new Set([title, shortName(title)])) names.set(name, names.has(name) ? null : group);
+        });
+        nodes.forEach(node => {
+          const context = node.el.dataset.nodeContext;
+          if (!context) return;
+          const parts = context.split(' › ').map(name => {
+            const group = names.get(name);
+            if (!group) return name;
+            if (!group.members) group.members = new Set();
+            group.members.add(node);
+            return { group, numbered: name === group.base.label };
+          });
+          if (parts.some(part => part.group)) node.context = { original: context, parts };
+        });
+      }
+      function shortName(value) { return value.replace(/^(?:\d+|EX)\s+\/\s+/, ''); }
+
+      // Use the renderer's absolute commands, including rounded corners,
+      // hand-drawn cubic passes and disjoint ER branches. Interpolate the two
+      // offsets along each axis separately so elbows stay square. A straight
+      // segment uses its one moving axis for both coordinates.
+      function routeWriter(el, attr, reverse) {
+        const source = el.getAttribute(attr);
+        const encoded = attr === 'data-composition-points';
+        const tokens = source.match(/[a-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi);
+        const points = [];
+        let x = 0, y = 0, width = 0, height = 0;
+        for (let i = 0; i < tokens.length;) {
+          let command = /^[A-Z]$/.test(tokens[i]) ? tokens[i++] : '';
+          const px = command === 'V' ? x : Number(tokens[i++]);
+          const py = command === 'H' ? y : Number(tokens[i++]);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) return () => {};
+          if (command === 'H' || command === 'V') command = 'L';
+          if (points.length) {
+            width += Math.abs(px - x);
+            height += Math.abs(py - y);
+          }
+          points.push({ command, x: px, y: py, tx: width, ty: height });
+          x = px;
+          y = py;
+        }
+        // A sketched straight line has small perpendicular control point
+        // offsets. Using that jitter as a denominator would kink the curve.
+        const straight = points.length === 4 && points[1].command === 'C';
+        for (const p of points) {
+          const progress = (p.tx + p.ty) / (width + height || 1);
+          p.tx = width && !straight ? p.tx / width : progress;
+          p.ty = height && !straight ? p.ty / height : progress;
+        }
+        return (from, to) => {
+          if (from === origin && to === origin) return el.setAttribute(attr, source);
+          if (reverse) [from, to] = [to, from];
+          const value = points.map(p => {
+            const px = round(p.x + from.dx + (to.dx - from.dx) * p.tx);
+            const py = round(p.y + from.dy + (to.dy - from.dy) * p.ty);
+            return encoded ? px + ',' + py : (p.command ? p.command + ' ' : '') + px + ' ' + py;
+          });
+          el.setAttribute(attr, value.join(encoded ? ';' : ' '));
+        };
+      }
+      function captureRoute(edge) {
+        const path = edge.path;
+        const reverse = path.hasAttribute('data-class-bus');
+        const writers = [routeWriter(path, 'd', reverse)];
+        for (const name of ['data-sk-orig-d', 'data-motion-path', 'data-composition-points']) {
+          if (path.hasAttribute(name)) writers.push(routeWriter(path, name, false));
+        }
+        const underlay = path.previousElementSibling;
+        if (underlay && underlay.matches('[data-graph-role="automatic-crossover-underlay"]')) {
+          writers.push(routeWriter(underlay, 'd', false));
+        }
+        for (let el = path.nextElementSibling; el && el.matches('[data-sketch-edge-pass], [data-ambient-flow-overlay]'); el = el.nextElementSibling) {
+          if (el.matches('path')) writers.push(routeWriter(el, 'd', false));
+          if (el.matches('circle')) {
+            const cx = el.getAttribute('cx'), cy = el.getAttribute('cy');
+            writers.push((from, to) => {
+              el.setAttribute('cx', to.dx ? round(Number(cx) + to.dx) : cx);
+              el.setAttribute('cy', to.dy ? round(Number(cy) + to.dy) : cy);
+            });
+          }
+        }
+        if (edge.hit) edge.hit.querySelectorAll('path').forEach(el => {
+          writers.push(routeWriter(el, 'd', reverse));
+          if (el.hasAttribute('data-composition-points')) writers.push(routeWriter(el, 'data-composition-points', false));
+        });
+        return writers;
+      }
+
+      // Preserve the label's authored clearance from its closest segment.
+      // For an unlabelled edge, insert a new plate at half the route length.
+      function labelAnchor(edge) {
+        const points = edge.points;
+        const pill = edge.pill;
+        const x = pill && Number(pill.getAttribute('x')) + Number(pill.getAttribute('width')) / 2;
+        const y = pill && Number(pill.getAttribute('y')) + Number(pill.getAttribute('height')) / 2;
+        let width = 0, height = 0, length = 0;
+        const segments = [];
+        for (let i = 1; i < points.length; i++) {
+          const [ax, ay] = points[i - 1];
+          const dx = points[i][0] - ax, dy = points[i][1] - ay;
+          const size = Math.hypot(dx, dy);
+          if (!size) continue;
+          segments.push({ ax, ay, dx, dy, size, width, height, length });
+          width += Math.abs(dx);
+          height += Math.abs(dy);
+          length += size;
+        }
+        if (!segments.length) {
+          const mid = edge.path.getPointAtLength(edge.path.getTotalLength() / 2);
+          return { x: mid.x, y: mid.y, dx: 0.5, dy: 0.5 };
+        }
+        let closest, best = Number.MAX_VALUE;
+        for (const s of segments) {
+          const fraction = clamp(pill
+            ? ((x - s.ax) * s.dx + (y - s.ay) * s.dy) / (s.size * s.size)
+            : (length / 2 - s.length) / s.size, 0, 1);
+          const px = s.ax + s.dx * fraction, py = s.ay + s.dy * fraction;
+          const distance = pill ? Math.hypot(px - x, py - y) : Math.abs(s.length + s.size * fraction - length / 2);
+          if (distance >= best) continue;
+          best = distance;
+          const t = (s.length + s.size * fraction) / length;
+          closest = { x: px, y: py,
+            dx: width ? (s.width + Math.abs(s.dx) * fraction) / width : t,
+            dy: height ? (s.height + Math.abs(s.dy) * fraction) / height : t };
+        }
+        return closest;
+      }
+      function endpoint(node) {
+        return node && (node.state.dx || node.state.dy) ? node.state : origin;
+      }
+      function drawPlate(edge) {
+        if (!edge.plate) return;
+        if (!edge.anchor) edge.anchor = labelAnchor(edge);
+        const from = edge.frame?.offset || endpoint(edge.from), to = endpoint(edge.to);
+        const dx = round(from.dx + (to.dx - from.dx) * edge.anchor.dx);
+        const dy = round(from.dy + (to.dy - from.dy) * edge.anchor.dy);
+        restore(edge.plate, 'transform', dx || dy ? 'translate(' + dx + ' ' + dy + ')' : edge.plateTransform);
+      }
+      function drawRoute(edge) {
+        if (!edge.path) return;
+        if (!edge.writers) edge.writers = captureRoute(edge);
+        const from = edge.frame?.offset || endpoint(edge.from), to = endpoint(edge.to);
+        edge.writers.forEach(write => write(from, to));
+        if (from === origin && to === origin) edge.writers = null;
+        drawPlate(edge);
+      }
+      function restoreRoute(edge) {
+        if (!edge.writers) return;
+        edge.writers.forEach(write => write(origin, origin));
+        edge.writers = null;
+      }
+      // The ER renderer omits shared runs from the individual paths. Once
+      // branches move independently a single trunk can no longer serve them.
+      // Join the authored gaps until all branch geometry and styles return.
+      function syncBranches(routes) {
+        const separate = branches.some(({ edge }) => endpoint(edge.from) !== origin ||
+          endpoint(edge.to) !== origin || edge.state.dashed !== edge.base.dashed);
+        if (separate === unbundled) return;
+        unbundled = separate;
+        trunks.forEach(path => restore(path, 'visibility', separate ? 'hidden' : null));
+        for (const { edge, source } of branches) {
+          restoreRoute(edge);
+          const d = separate ? source.replaceAll(' M ', ' L ') : source;
+          edge.path.setAttribute('d', d);
+          edge.hit?.querySelectorAll('path').forEach(path => path.setAttribute('d', d));
+          routes.add(edge);
+        }
+      }
+      function syncSurface() {
+        // Seed both sketch passes on authored geometry. A repaint replaces
+        // secondary paths, so all touched routes must capture the new passes.
+        const touched = Array.from(edges.values()).filter(edge => edge.writers);
+        touched.forEach(restoreRoute);
+        Archify.sketchSurface.sync();
+        touched.forEach(drawRoute);
+        if (active()) schedulePosition();
+      }
+      function move(node) {
+        const offset = endpoint(node);
+        const translate = 'translate(' + offset.dx + ', ' + offset.dy + ')';
+        restore(node.el, 'transform', offset === origin ? node.transform : translate + (node.transform ? ' ' + node.transform : ''));
+        if (node.toggle) restore(node.toggle, 'transform', offset === origin ? null : translate);
+      }
+
+      function registerLabel(owner, key, text) {
+        if (!text) return;
+        const name = owner.el ? 'data-node-' + key : owner.plate ? 'data-edge-label' : 'data-composition-frame-label';
+        const original = (owner.el || text.parentElement.closest('[data-edge-from]') || text.parentElement).getAttribute(name) || text.textContent;
+        const field = {
+          owner, key, text, name, original, children: Array.from(text.childNodes),
+          length: text.getAttribute('textLength'), adjust: text.getAttribute('lengthAdjust')
+        };
+        if (owner.pill?.hasAttribute('data-pill-multiline')) {
+          const pill = owner.pill;
+          field.mask = Object.fromEntries(['x', 'y', 'width', 'height', 'rx', 'data-pill-multiline']
+            .map(name => [name, pill.getAttribute(name)]));
+          // The editor may first open in Sketch. Save the underlying SVG box.
+          const saved = pill.getAttribute('data-sk-orig-pill')?.split(' ');
+          if (saved) [field.mask.x, field.mask.width] = saved;
+          if (pill.hasAttribute('data-read-pill')) {
+            field.noteY = text.nextElementSibling.getAttribute('y');
+            field.maskStyle = ['--archify-pill-x', '--archify-pill-w', '--archify-pill-h', '--archify-read-dx']
+              .map(name => [name, pill.style.getPropertyValue(name)]);
+          }
+        }
+        labels.set(text, field);
+        owner[key] = field;
+        owner.base[key] = original;
+        if (owner.plate) owner.plateTransform = owner.plate.getAttribute('transform');
+      }
+      function prepareSecondLine(node) {
+        // Card rows share an origin and a finite text column. Leave table
+        // headers, time axes and wrapped titles alone.
+        const title = node.label?.text, card = node.card;
+        const column = Number(title?.dataset.cardWidth);
+        if (!title || (!column && title.getAttribute('text-anchor') !== 'middle') || title.hasAttribute('transform') ||
+          title.querySelectorAll('tspan[x]').length > 1 || !card.matches('rect') ||
+          card.matches('.er-table, .cl-type, .tl-card') || card.height.baseVal.value < 48) return;
+        const tag = title.dataset.detailAnchor === 'tag';
+        const text = shape('text', {
+          'data-detail': 'context', 'text-anchor': column ? 'start' : 'middle', 'font-size': 10.5,
+          class: node.el.hasAttribute('data-tree-depth') ? 't-muted tree-sublabel' : 't-muted',
+          x: column ? title.getAttribute('x') : card.x.baseVal.value + card.width.baseVal.value / 2,
+          y: card.y.baseVal.value + card.height.baseVal.value / 2 + (tag ? Math.min(4.5, card.height.baseVal.value / 12) : 12)
+        });
+        if (column) {
+          const right = card.x.baseVal.value + card.width.baseVal.value - 20;
+          const limit = node.el.querySelector('.archify-drilldown-mark') ? Math.min(column, right - Number(text.getAttribute('x'))) : column;
+          text.setAttribute('data-card-width', limit);
+          if (tag) text.setAttribute('data-detail-anchor', 'stack');
+        }
+        registerLabel(node, 'sublabel', text);
+        node.sublabel.added = true;
+      }
+      function createEdgeLabel(edge) {
+        const part = edge.parts[0];
+        const plate = shape('g', { 'data-detail': 'context' });
+        for (const name of ['data-edge-from', 'data-edge-to', 'data-edge-key', 'data-edge-id', 'data-tree-ancestors']) {
+          restore(plate, name, part.getAttribute(name));
+        }
+        const anchor = edge.anchor = labelAnchor(edge);
+        const text = shape('text', { x: anchor.x, y: anchor.y + 3.5, class: 't-edge-default', 'font-size': 10, 'text-anchor': 'middle' });
+        edge.pill = shape('rect', { y: anchor.y - 8, height: 16, rx: 8, class: 'c-mask c-pill c-pill-default' });
+        plate.append(edge.pill, text);
+        edge.plate = plate;
+        edge.parts.push(plate);
+        registerLabel(edge, 'label', text);
+        edge.added = true;
+      }
+      let ruler;
+      function textWidth(el, value) {
+        if (!ruler) ruler = document.createElement('canvas').getContext('2d');
+        ruler.font = getComputedStyle(el).font;
+        return ruler.measureText(value).width;
+      }
+      function fitEditedMask(field, reset) {
+        const { owner: { pill }, text, mask } = field;
+        pill.removeAttribute('data-sk-orig-pill');
+        for (const [name, value] of Object.entries(mask)) restore(pill, name, value);
+        const note = field.noteY && text.nextElementSibling;
+        if (note) restore(note, 'y', reset ? field.noteY : Number(text.getAttribute('y')) + 11);
+        if (reset) {
+          field.maskStyle?.forEach(([name, value]) => pill.style.setProperty(name, value));
+          return;
+        }
+
+        pill.removeAttribute('data-pill-multiline');
+        const center = Number(text.getAttribute('x'));
+        const readWidth = Math.min(Number(mask.width), Math.max(30, Math.ceil(text.getComputedTextLength()) + 12));
+        const width = note ? Math.max(readWidth, Math.ceil(note.getComputedTextLength()) + 12) : readWidth;
+        const height = note ? 27 : 16;
+        const x = center - width / 2;
+        pill.setAttribute('x', x);
+        pill.setAttribute('width', width);
+        pill.setAttribute('y', Number(text.getAttribute('y')) - 11);
+        pill.setAttribute('height', height);
+        pill.setAttribute('rx', height / 2);
+        // The dataflow classification keeps a separate row at full detail.
+        if (note) {
+          pill.style.setProperty('--archify-pill-x', x + 'px');
+          pill.style.setProperty('--archify-pill-w', width + 'px');
+          pill.style.setProperty('--archify-pill-h', height + 'px');
+          pill.style.setProperty('--archify-read-dx', ((width - readWidth) / 2) + 'px');
+        }
+      }
+      function fitLabel(field) {
+        const { owner, text, length, adjust, key } = field;
+        const box = owner.el?.querySelector(':scope > rect.c-mask') || owner.pill || owner.box;
+        let limit = Number(text.dataset.cardWidth) || Number(length) || (box && box.width.baseVal.value - (owner.el ? 16 : 8));
+        if (field.mask) limit = Number(field.mask.width) - 12;
+        if (owner.el?.hasAttribute('data-waterfall-start')) {
+          limit = Number(svg.querySelector('.wf-axis')?.getAttribute('x1')) - Number(text.getAttribute('x')) - 8;
+        }
+        // Measure independently of the old textLength. Never stretch a shorter replacement.
+        if ((owner.added || limit > 0) && owner.state[key] !== field.original) {
+          if (text.hasAttribute('data-card-width')) {
+            text.removeAttribute('textLength');
+            text.removeAttribute('lengthAdjust');
+            if (text.getComputedTextLength() > limit) {
+              text.setAttribute('textLength', limit);
+              text.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+            }
+            return;
+          }
+          const width = textWidth(text, text.textContent);
+          if (owner.added) {
+            limit = Math.min(160, Math.max(24, width));
+            owner.pill.setAttribute('x', owner.anchor.x - limit / 2 - 7);
+            owner.pill.setAttribute('width', limit + 14);
+          }
+          if (width && (length || width > limit)) {
+            text.setAttribute('textLength', Math.min(width, limit));
+            text.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+            return;
+          }
+        }
+        restore(text, 'textLength', length);
+        restore(text, 'lengthAdjust', adjust);
+      }
+      function alignPrimary(node, sublabel) {
+        const primary = node.label.text;
+        if (primary.hasAttribute('data-card-width')) {
+          const tag = node.el.querySelector(':scope > text[data-detail="fine"]:not([data-node-step])');
+          const tile = node.el.querySelector(':scope > [data-sigil-anchor]');
+          if (tile || tag || node.sublabel.added) {
+            const center = node.card.y.baseVal.value + node.card.height.baseVal.value / 2;
+            if (!node.rows) node.rows = {
+              y: primary.getAttribute('y'), anchor: primary.getAttribute('data-detail-anchor'),
+              tag: tag?.getAttribute('y'), icon: tile?.firstElementChild.getAttribute('transform')
+            };
+            const reset = Boolean(sublabel) === Boolean(node.sublabel.original);
+            const scale = Math.min(1, node.card.height.baseVal.value / (tag && sublabel ? 54 : 38));
+            const firstLine = Number(tag?.querySelector('tspan[x]')?.getAttribute('dy') || 0);
+            const titleOffset = tag && sublabel ? -12 : tag || sublabel ? -4.5 : 4;
+            const y = reset ? node.rows.y : center + titleOffset * scale + firstLine;
+            const anchor = reset ? node.rows.anchor : tag ? (sublabel ? 'stack' : 'tag') : sublabel ? '' : null;
+            restore(primary, 'y', y);
+            restore(primary, 'data-detail-anchor', anchor);
+            if (tile) {
+              restore(tile, 'data-detail-anchor', anchor);
+              // Reading depth owns the wrapper transform, including during edit.
+              const shift = reset ? '' : 'translate(0 ' + (y - node.rows.y) + ') ';
+              restore(tile.firstElementChild, 'transform', shift + node.rows.icon);
+            }
+            if (tag) {
+              const offset = sublabel ? Math.max(18, 9 + Number(tag.getAttribute('font-size'))) : 12;
+              restore(tag, 'y', reset ? node.rows.tag : center + offset * scale);
+            }
+            return;
+          }
+        }
+        if (node.sublabel.added) {
+          restore(primary, 'transform', sublabel ? 'translate(0 -8)' : null);
+          return;
+        }
+        if (sublabel) {
+          if (node.alignment) {
+            restore(primary, 'transform', node.alignment.transform);
+            restore(primary, 'data-detail-anchor', node.alignment.anchor);
+            node.alignment = null;
+          }
+          return;
+        }
+        // Replace the map zoom shift with SVG geometry that also survives export.
+        const transform = primary.getAttribute('transform');
+        node.alignment = { transform, anchor: primary.getAttribute('data-detail-anchor') };
+        primary.removeAttribute('data-detail-anchor');
+        const card = (node.el.querySelector(':scope > rect.c-mask') || node.el).getBBox();
+        const line = primary.getBBox();
+        const dy = round(card.y + card.height / 2 - line.y - line.height / 2);
+        primary.setAttribute('transform', 'translate(0 ' + dy + ')' + (transform ? ' ' + transform : ''));
+      }
+      function writeLabel(field, value) {
+        const { owner, key, text, name, original } = field;
+        if (field.added) {
+          if (value) owner.el.append(text);
+          else text.remove();
+        }
+        if (owner.added && value && !owner.plate.isConnected) {
+          restore(owner.plate, 'data-tree-hidden', owner.path.getAttribute('data-tree-hidden'));
+          svg.append(owner.plate);
+          drawPlate(owner);
+        }
+        if (!field.attrs) field.attrs = (owner.parts || [owner.el])
+          .filter(el => owner.el || owner.path || el.hasAttribute(name))
+          .map(el => [el, el.getAttribute(name)]);
+        const reset = value === original;
+        field.attrs.forEach(([el, before]) => restore(el, name, reset ? before : value));
+        // Preserve the original positioned tspans for Reset, and keep the
+        // first baseline and any authored change badge when replacing text.
+        if (reset) text.replaceChildren(...field.children);
+        else if (!value) text.replaceChildren();
+        else {
+          const line = field.children.find(child => child.nodeType === 1 && child.hasAttribute('x'));
+          const target = line && !text.hasAttribute('y') ? line.cloneNode(false) : text;
+          const badge = (line ? Array.from(line.children) : field.children).find(child =>
+            child.nodeType === 1 && child.matches('[class*="t-change-badge"]'));
+          target.replaceChildren(value);
+          if (badge) target.prepend(badge.cloneNode(true));
+          if (target !== text) text.replaceChildren(target);
+        }
+        fitLabel(field);
+        if (field.mask) fitEditedMask(field, reset);
+        if (owner.pill) restore(owner.pill, 'visibility', value ? owner.visibility : 'hidden');
+        if (owner.added && !value) owner.plate.remove();
+        if (key === 'sublabel' && owner.label) alignPrimary(owner, value);
+      }
+      function refreshDescription(node) {
+        const title = node.el.querySelector(':scope > title');
+        if (!node.description) node.description = {
+          title: title && title.textContent, aria: node.el.getAttribute('aria-label'),
+          evidence: node.el.getAttribute('data-source-evidence-original-label')
+        };
+        const fields = [node.label, node.sublabel].filter(Boolean).map(field => [field.original, node.state[field.key]]);
+        if (node.context) {
+          const context = node.context.parts.map(part => {
+            if (!part.group) return part;
+            return part.numbered ? part.group.state.label : shortName(part.group.state.label);
+          }).join(' › ');
+          node.el.dataset.nodeContext = context;
+          fields.push([node.context.original, context]);
+        }
+        function describe(source) {
+          if (!source) return source;
+          let start = 0, out = '';
+          for (const [original, value] of fields) {
+            if (!original) {
+              if (value) out += ' · ' + value;
+              continue;
+            }
+            const index = source.indexOf(original, start);
+            if (index < 0) continue;
+            const separator = source.slice(start, index);
+            if (value || !/^[, ·]+$/.test(separator)) out += separator + value;
+            start = index + original.length;
+          }
+          return out + source.slice(start);
+        }
+        if (title) title.textContent = describe(node.description.title);
+        restore(node.el, 'aria-label', describe(node.description.aria));
+        restore(node.el, 'data-source-evidence-original-label', describe(node.description.evidence));
+        Archify.finder.refreshNode(node.el);
+        Archify.outline.refreshNode?.(node.el);
+      }
+      function setHidden(edge, hidden) {
+        // Showing a renamed caption must retain its current mask geometry.
+        if (!edge.opacity) edge.opacity = Array.from(edge.plate.querySelectorAll('rect, text'), el =>
+          [el, el.style.opacity, el.style.getPropertyPriority('opacity')]);
+        edge.opacity.forEach(([el, value, priority]) => {
+          el.style.setProperty('opacity', hidden ? '0' : value, hidden ? 'important' : priority);
+          if (!el.style.length) el.removeAttribute('style');
+        });
+      }
+
+      // A tone changes paint only. The Finder, Legend and Passport still
+      // describe the authored type (e.g. a class remains a class).
+      function setTone(node, before, after) {
+        if (!node.paint) {
+          node.paint = [];
+          for (const el of node.el.querySelectorAll(':scope > [class], :scope > [data-sigil-anchor] > [class]')) {
+            for (const prefix of ['c-', 's-', 't-', 'tree-stack-', 'tl-accent-']) {
+              if (el.classList.contains(prefix + before)) node.paint.push({ el, prefix });
+            }
+          }
+          node.style = node.el.getAttribute('style');
+          node.cardStyle = node.card.getAttribute('style');
+        }
+        for (const { el, prefix } of node.paint) el.classList.replace(prefix + before, prefix + after);
+        // Domain, compartment and branch accents can have their own authored
+        // hue, independent of the card's semantic class. Preserve that class.
+        const family = node.card.matches('.er-table') ? 'er' : node.card.matches('.cl-type') ? 'cl' :
+          node.el.hasAttribute('data-tree-depth') ? 'tree' : null;
+        if (!family) return;
+        if (after === node.base.tone) {
+          restore(node.el, 'style', node.style);
+          restore(node.card, 'style', node.cardStyle);
+        } else {
+          const stroke = 'var(--' + after + '-stroke)';
+          node.el.style.setProperty('--' + family + '-hue', stroke);
+          node.el.style.setProperty('--' + family + '-wash', 'var(--' + after + '-fill)');
+          if (node.card.matches('.tree-root')) node.card.style.fill = 'color-mix(in srgb, ' + stroke + ' 60%, var(--text))';
+          if (node.card.matches('.tree-leaf')) node.card.style.fill = 'var(--' + after + '-fill)';
+        }
+      }
+      function setDashed(edge, dashed) {
+        if (dashed === edge.base.dashed) restore(edge.path, 'style', edge.pathStyle);
+        else edge.path.style.setProperty('stroke-dasharray', dashed ? '6 4' : 'none', 'important');
+      }
+
+      // One immutable before/after pair per affected object. Saving, history
+      // and reset all use the same scalar fields as the v1 patch.
+      function change(owner, fields) {
+        return { owner, before: owner.state, after: { ...owner.state, ...fields } };
+      }
+      function differs(a, b) { return Object.keys(a).some(key => a[key] !== b[key]); }
+      function edited(owner) { return differs(owner.state, owner.base); }
+      function write(changes, side) {
+        const routes = new Set();
+        const descriptions = new Set();
+        let repaint = false;
+        for (const item of changes) {
+          const { owner } = item;
+          const before = owner.state, after = item[side];
+          owner.state = after;
+          if (before.dx !== after.dx || before.dy !== after.dy) {
+            move(owner);
+            owner.links.forEach(edge => routes.add(edge));
+          }
+          if (before.label !== after.label) {
+            if (!owner.label) createEdgeLabel(owner);
+            writeLabel(owner.label, after.label);
+            if (owner.label.mask) repaint = true;
+            owner.members?.forEach(node => descriptions.add(node));
+          }
+          if (before.sublabel !== after.sublabel) writeLabel(owner.sublabel, after.sublabel);
+          if (owner.el && (before.label !== after.label || before.sublabel !== after.sublabel)) descriptions.add(owner);
+          if (before.hidden !== after.hidden) setHidden(owner, after.hidden);
+          if (before.tone !== after.tone) {
+            setTone(owner, before.tone, after.tone);
+            if (!descriptions.has(owner)) Archify.outline.refreshNode?.(owner.el);
+            repaint = true;
+          }
+          if (before.dashed !== after.dashed) {
+            setDashed(owner, after.dashed);
+            repaint = true;
+          }
+        }
+        descriptions.forEach(refreshDescription);
+        if (branches.length) syncBranches(routes);
+        if (composites.length) syncComposites(routes);
+        routes.forEach(drawRoute);
+        if (junctions.length && routes.size) syncJunctions();
+        if (repaint && Archify.sketchSurface.isHandDrawn(html.dataset.preset)) syncSurface();
+      }
+      function patch() {
+        const result = { schemaVersion: 1, diagramTitle: diagramTitle(), nodes: Object.create(null), edges: Object.create(null) };
+        for (const [name, collection] of [['nodes', nodes], ['edges', edges], ['groups', groups]]) {
+          collection.forEach(owner => {
+            if (!edited(owner)) return;
+            const entry = owner.el ? { dx: owner.state.dx, dy: owner.state.dy } : {};
+            for (const [key, value] of Object.entries(owner.state)) {
+              if (value !== owner.base[key]) entry[key] = value;
+            }
+            if (!result[name]) result[name] = Object.create(null);
+            result[name][owner.id] = entry;
+          });
+        }
+        return result;
+      }
+      function hasEdits(edits) {
+        return !!(edits.groups || Object.keys(edits.nodes).length || Object.keys(edits.edges).length);
+      }
+      function updateBar(save) {
+        const focused = document.activeElement;
+        undoButton.disabled = !undoStack.length;
+        redoButton.disabled = !redoStack.length;
+        const edits = patch();
+        resetButton.disabled = patchButton.disabled = copyButton.disabled = !hasEdits(edits);
+        if (save) saveDraft(edits);
+        // Disabling the focused control otherwise drops keyboard navigation
+        // out of the dock after the last undo, redo or reset.
+        if ((bar.contains(focused) || files.contains(focused)) && focused.disabled) {
+          const next = focused === undoButton ? redoButton : focused === redoButton ? undoButton : doneButton;
+          (next.disabled ? doneButton : next).focus({ preventScroll: true });
+        }
+        refreshSelection();
+      }
+      function commit(changes) {
+        const batch = changes.filter(item => differs(item.before, item.after));
+        if (!batch.length) return false;
+        write(batch, 'after');
+        undoStack.push(batch);
+        redoStack.length = 0;
+        updateBar(true);
+        return true;
+      }
+      function step(source, destination, side) {
+        if (!active() || drag || editing || !source.length) return;
+        const batch = source.pop();
+        write(batch, side);
+        destination.push(batch);
+        updateBar(true);
+      }
+      function undo() { step(undoStack, redoStack, 'before'); }
+      function redo() { step(redoStack, undoStack, 'after'); }
+      function reset() {
+        if (!active()) return;
+        finishText(false);
+        cancelDrag();
+        clearSelection();
+        closePopover();
+        const all = [...nodes.values(), ...edges.values(), ...groups.values()];
+        write(all.filter(edited).map(owner => change(owner, owner.base)), 'after');
+        undoStack.length = redoStack.length = 0;
+        updateBar(true);
+      }
+
+      // Treat files and browser storage alike. Resolve and validate every
+      // target before touching the first node, including on fixed layouts.
+      function record(value) {
+        return value && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
+      }
+      function validText(owner, key, value) {
+        return typeof value === 'string' && value.length <= input.maxLength &&
+          !/[\u0000-\u001f\u007f\ud800-\udfff\ufffe\uffff]/u.test(value) &&
+          (value.trim().length > 0 || (value === '' && (key === 'sublabel' || !!owner.path)));
+      }
+      function readPatch(data) {
+        if (!record(data) || data.schemaVersion !== 1 || data.diagramTitle !== diagramTitle() ||
+          Object.keys(data).some(key => !['schemaVersion', 'diagramTitle', 'nodes', 'edges', 'groups'].includes(key))) return null;
+        const changes = [];
+        for (const [entries, collection] of [[data.nodes, nodes], [data.edges, edges], [data.groups === undefined ? {} : data.groups, groups]]) {
+          if (!record(entries)) return null;
+          for (const [id, fields] of Object.entries(entries)) {
+            const owner = collection.get(id);
+            if (!owner || !record(fields) || (collection === edges && !owner.path)) return null;
+            for (const [key, value] of Object.entries(fields)) {
+              if (!Object.hasOwn(owner.base, key)) return null;
+              if (key === 'dx' || key === 'dy') {
+                if (!Number.isFinite(value) || (fixedLayout && value !== 0)) return null;
+              } else if (key === 'tone') {
+                if (!tones.includes(value)) return null;
+              } else if (key === 'dashed' || key === 'hidden') {
+                if (typeof value !== 'boolean' || !owner.path) return null;
+              } else if (!validText(owner, key, value)) return null;
+            }
+            const item = change(owner, fields);
+            if (owner.el && (item.after.dx || item.after.dy)) {
+              const { dx, dy } = item.after;
+              const box = bounds(owner.card);
+              const view = svg.viewBox.baseVal;
+              if (!box || box.left + dx - owner.state.dx < view.x || box.right + dx - owner.state.dx > view.x + view.width ||
+                box.top + dy - owner.state.dy < view.y || box.bottom + dy - owner.state.dy > view.y + view.height) return null;
+            }
+            // Older v1 patches can clear and hide the same authored plate.
+            if (item.after.hidden && !item.after.label && !owner.plate) return null;
+            changes.push(item);
+          }
+        }
+        return changes;
+      }
+      function applyPatch(data) {
+        if (!active() || drag || editing) return false;
+        let changes;
+        try { changes = readPatch(typeof data === 'string' ? JSON.parse(data) : data); }
+        catch (_) { return false; }
+        if (!changes) return false;
+        commit(changes);
+        return true;
+      }
+      function storageKey() {
+        // Ignore camera, theme, preset and URL query. Include the authored
+        // topology, labels and coordinates so a re-render at the same path
+        // cannot silently inherit an unrelated layout.
+        const source = JSON.stringify([location.pathname, diagramTitle(), svg.getAttribute('viewBox'),
+          Array.from(nodes.values(), n => [n.id, n.base, ...['x', 'y', 'width', 'height'].map(k => n.card.getAttribute(k))]),
+          Array.from(edges.values(), e => [e.id, e.from?.id, e.to?.id, e.base, e.points]),
+          Array.from(groups.values(), g => [g.id, g.base])]);
+        let hash = 2166136261;
+        for (let i = 0; i < source.length; i++) hash = Math.imul(hash ^ source.charCodeAt(i), 16777619);
+        return 'archify:direct-edit:1:' + source.length + ':' + (hash >>> 0).toString(36);
+      }
+      function showNextDraft() {
+        pendingDraft = otherDrafts.shift();
+        draft.hidden = !pendingDraft;
+        schedulePosition();
+      }
+      function offerDraft() {
+        if (pendingDraft) draft.hidden = false;
+        if (pendingDraft || undoStack.length || redoStack.length) return;
+        try {
+          // Each open document writes only its own slot, even when two tabs
+          // enter Edit before either saves. Also read the original unsuffixed key.
+          ownKey ??= draftKey + ':' + crypto.getRandomValues(new Uint32Array(4)).join('-');
+          for (const key of Object.keys(localStorage)) {
+            if (key === ownKey || (key !== draftKey && !key.startsWith(draftKey + ':'))) continue;
+            const raw = localStorage.getItem(key);
+            let data;
+            try { data = JSON.parse(raw); } catch (_) { continue; }
+            const saved = data?.pending || data?.current || data;
+            if (!readPatch(saved)?.length) continue;
+            otherDrafts.push({ key, raw, saved, waitingFor: data.waitingFor });
+            if (data.pending && readPatch(data.current)?.length) {
+              otherDrafts.push({ key, raw, saved: data.current, waitingFor: key });
+            }
+          }
+          // Resume work started alongside an unanswered offer. Independent
+          // tabs have no such link and each requires an explicit choice.
+          const [first, second] = otherDrafts;
+          let current;
+          if (otherDrafts.length === 2) {
+            if (second.waitingFor === first.key) current = otherDrafts.pop();
+            else if (first.waitingFor === second.key) current = otherDrafts.shift();
+          }
+          showNextDraft();
+          if (current && applyPatch(current.saved) && current.key !== pendingDraft.key && saveDraft(patch())) {
+            forgetDraft(current);
+          }
+        } catch (_) { /* Storage is optional, including for file: URLs. */ }
+      }
+      function forgetDraft({ key, raw }) {
+        try {
+          if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+        } catch (_) { /* Another tab may still own this draft. */ }
+      }
+      function saveDraft(edits) {
+        if (!ownKey) return;
+        try {
+          if (hasEdits(edits)) {
+            const saved = pendingDraft ? { waitingFor: pendingDraft.key, current: edits } : edits;
+            localStorage.setItem(ownKey, JSON.stringify(saved));
+          } else localStorage.removeItem(ownKey);
+          return true;
+        } catch (_) { /* Copy and download remain available. */ }
+      }
+      function resolveDraft(restore) {
+        if (!pendingDraft) return;
+        const previous = pendingDraft;
+        pendingDraft = null;
+        draft.hidden = true;
+        if (restore && !applyPatch(previous.saved)) {
+          pendingDraft = previous;
+          draft.hidden = false;
+          notify(message('invalid'));
+          return;
+        }
+        showNextDraft();
+        if (saveDraft(patch()) || !restore) forgetDraft(previous);
+        doneButton.focus({ preventScroll: true });
+      }
+
+      // Read layout once when a click becomes a drag, then preview from
+      // the same origin in diagram units on every animation frame.
+      function bounds(el) {
+        const box = Archify.view.diagramBounds(el);
+        if (!box) return null;
+        return { left: round(box.left), top: round(box.top), right: round(box.right), bottom: round(box.bottom) };
+      }
+      function union(boxes) {
+        return {
+          left: Math.min(...boxes.map(b => b.left)), right: Math.max(...boxes.map(b => b.right)),
+          top: Math.min(...boxes.map(b => b.top)), bottom: Math.max(...boxes.map(b => b.bottom))
+        };
+      }
+      function measure(node) {
+        const card = bounds(node.card);
+        const outer = union([bounds(node.el), node.toggle && bounds(node.toggle), card].filter(Boolean));
+        return { node, card, outer, before: node.state };
+      }
+      function limits(box) {
+        const view = svg.viewBox.baseVal;
+        return {
+          left: Math.min(0, view.x + 4 - box.left), right: Math.max(0, view.x + view.width - box.right - 4),
+          top: Math.min(0, view.y + 4 - box.top), bottom: Math.max(0, view.y + view.height - box.bottom - 4)
+        };
+      }
+      function translate(items, dx, dy) {
+        return items.map(({ node, before }) => ({
+          owner: node, before, after: { ...before, dx: round(before.dx + dx), dy: round(before.dy + dy) }
+        }));
+      }
+      function nudge(dx, dy) {
+        const items = Array.from(selection, measure);
+        const limit = limits(union(items.map(item => item.outer)));
+        commit(translate(items, clamp(dx, limit.left, limit.right), clamp(dy, limit.top, limit.bottom)));
+      }
+      function align(action) {
+        if (fixedLayout || drag || selection.size < 2) return;
+        const vertical = action.endsWith('-y');
+        const first = vertical ? 'top' : 'left', last = vertical ? 'bottom' : 'right';
+        const items = Array.from(selection, measure).sort((a, b) => a.card[first] - b.card[first]);
+        const box = union(items.map(item => item.card));
+        const size = card => card[last] - card[first];
+        const gap = (size(box) - items.reduce((sum, item) => sum + size(item.card), 0)) / (items.length - 1);
+        let cursor = box[first];
+        commit(items.map(item => {
+          const { card, outer } = item;
+          const limit = limits(outer);
+          let target = box[first];
+          if (action.startsWith('center')) target += (size(box) - size(card)) / 2;
+          if (action.startsWith('distribute')) {
+            target = cursor;
+            cursor += size(card) + gap;
+          }
+          const delta = clamp(target - card[first], limit[first], limit[last]);
+          return translate([item], vertical ? 0 : delta, vertical ? delta : 0)[0];
+        }));
+      }
+      function anchors(box, axis) {
+        const a = axis === 'x' ? box.left : box.top;
+        const b = axis === 'x' ? box.right : box.bottom;
+        return [a, (a + b) / 2, b];
+      }
+      function snap(axis, delta) {
+        const { box, peers, scale, limit } = drag;
+        const vertical = axis === 'x';
+        const low = vertical ? limit.left : limit.top, high = vertical ? limit.right : limit.bottom;
+        let best = null;
+        const moving = anchors(box, axis);
+        for (const peer of peers) {
+          for (const [i, mark] of peer[axis].entries()) {
+            for (const [j, start] of moving.entries()) {
+              // Center-to-edge snaps are especially sticky in dense trees.
+              if ((i === 1) !== (j === 1)) continue;
+              const next = mark - start;
+              const distance = Math.abs(next - delta) * scale;
+              if (distance > 4 || next < low || next > high) continue;
+              // Prefer matching centers or like edges when distances tie.
+              const score = distance + (i === j ? 0 : 0.1);
+              if (!best || score < best.score) best = { delta: next, mark, score };
+            }
+          }
+        }
+        return best;
+      }
+      function guide(axis, match, crossDelta) {
+        const vertical = axis === 'x';
+        const a = vertical ? 'top' : 'left', b = vertical ? 'bottom' : 'right';
+        let start = drag.box[a] + crossDelta, end = drag.box[b] + crossDelta;
+        for (const peer of drag.peers) {
+          if (!peer[axis].includes(match.mark)) continue;
+          start = Math.min(start, peer.box[a]);
+          end = Math.max(end, peer.box[b]);
+        }
+        start -= 8 / drag.scale;
+        end += 8 / drag.scale;
+        const line = shape('line', vertical
+          ? { x1: match.mark, x2: match.mark, y1: start, y2: end }
+          : { y1: match.mark, y2: match.mark, x1: start, x2: end });
+        line.dataset.editGuide = axis;
+        guides.append(line);
+      }
+      function selectNodes(list, focus) {
+        selectedEdge = null;
+        selection.clear();
+        list.forEach(node => selection.add(node));
+        if (focus) (selection.has(focus) ? focus.el : selection.values().next().value?.el || doneButton).focus({ preventScroll: true });
+        refreshSelection();
+      }
+      function selectEdge(edge) {
+        selection.clear();
+        selectedEdge = edge;
+        refreshSelection();
+        (edge.hit || byId('edit-label')).focus({ preventScroll: true });
+      }
+      function clearSelection() {
+        selection.clear();
+        selectedEdge = null;
+        refreshSelection();
+      }
+      function drawRings(boxes) {
+        rings.removeAttribute('transform');
+        rings.replaceChildren(...boxes.map(box => shape('rect', {
+          x: box.left - 4, y: box.top - 4,
+          width: box.right - box.left + 8, height: box.bottom - box.top + 8, rx: 10
+        })));
+      }
+      function refreshSelection() {
+        if (!active() || drag?.moved) return;
+        const previous = popup;
+        popup = null;
+        const node = selection.values().next().value;
+        const edge = selectedEdge;
+        if (edge?.path) {
+          rings.replaceChildren(shape('path', { d: edge.path.getAttribute('d') }));
+          visibility.disabled = !edge.state.label;
+          visibility.textContent = message(edge.state.hidden ? 'show' : 'hide');
+          styleButton.setAttribute('aria-pressed', String(edge.state.dashed));
+          byId('edit-line-style').textContent = message(edge.state.dashed ? 'dashed' : 'solid');
+          byId('edit-reset-edge').disabled = !edited(edge);
+          popup = edgePanel;
+        } else {
+          drawRings(Array.from(selection, n => bounds(n.card)).filter(Boolean));
+          if (selection.size > 1) {
+            byId('edit-count').textContent = selection.size;
+            alignPanel.querySelectorAll('[data-align^="distribute"]').forEach(btn => { btn.disabled = selection.size < 3; });
+            popup = alignPanel;
+          } else if (node) {
+            toneButton.hidden = !node.state.tone;
+            toneButton.style.setProperty('--tone', 'var(--' + node.state.tone + '-stroke)');
+            for (const btn of swatches.children) btn.setAttribute('aria-pressed', String(btn.dataset.tone === node.state.tone));
+            byId('edit-reset-node').disabled = !edited(node);
+            popup = nodePanel;
+          }
+        }
+        if (previous && previous !== popup) previous.hidden = true;
+        if (popup) popup.hidden = !!(editing || popover);
+        positionEditor();
+      }
+      function hit(event) {
+        const target = event.target;
+        const node = nodes.get(target.closest('g[data-node-id]')?.dataset.nodeId);
+        let field = labels.get(target.closest('text'));
+        const rail = target.closest('[data-relationship-hit-key]');
+        const part = target.closest('[data-edge-from]');
+        let edge = edges.get(rail ? rail.dataset.relationshipId || rail.dataset.relationshipHitKey : part && edgeId(part));
+        if (edge?.labelOwner && !edge.state.label) edge = edge.labelOwner;
+        if (edge && !field && (edge.plate?.contains(target) || rail && edge.pill && inside(edge.pill.getBoundingClientRect(), event))) {
+          field = edge.label;
+        }
+        return { node, edge, field };
+      }
+      function inside(box, event) {
+        return event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+      }
+      function startDrag(event) {
+        if (event.button !== 0 || !event.isPrimary || drag) return;
+        if (space) { space = true; return; }
+        finishText(true);
+        const { node, edge, field } = hit(event);
+        const marqueeDrag = !node && !edge && !field && event.shiftKey && !fixedLayout;
+        if (!node && !edge && !field && !marqueeDrag) {
+          clearSelection();
+          return; // Empty canvas remains available to the camera.
+        }
+        event.stopPropagation();
+        // On time-based layouts, wait for a tap before selecting. A native
+        // swipe across a participant should not leave an editor behind.
+        if (fixedLayout && event.pointerType === 'touch') return;
+        event.preventDefault();
+        if (edge) return selectEdge(edge);
+        if (!node && !marqueeDrag) return clearSelection();
+        if (fixedLayout) return selectNodes([node], node);
+        const toggle = node && event.shiftKey && selection.has(node);
+        if (node && !selection.has(node)) selectNodes(event.shiftKey ? [...selection, node] : [node], node);
+        else if (node) node.el.focus({ preventScroll: true });
+        const inverse = svg.getScreenCTM().inverse();
+        const start = new DOMPoint(event.clientX, event.clientY).matrixTransform(inverse);
+        drag = {
+          node, toggle, inverse, start, scale: 1 / Math.hypot(inverse.a, inverse.b),
+          pointer: event.pointerId, target: event.target, last: event
+        };
+        // Capture the actual text/tspan to preserve native double clicks.
+        event.target.setPointerCapture(event.pointerId);
+      }
+      function measureDrag() {
+        drag.peers = [];
+        nodes.forEach(candidate => {
+          if (selection.has(candidate) || candidate.el.hasAttribute('data-tree-hidden')) return;
+          const box = bounds(candidate.card);
+          if (box) drag.peers.push({ node: candidate, box, x: anchors(box, 'x'), y: anchors(box, 'y') });
+        });
+        drag.items = Array.from(selection, measure);
+        if (drag.node) {
+          drag.box = union(drag.items.map(item => item.card));
+          drag.limit = limits(union(drag.items.map(item => item.outer)));
+        }
+      }
+      function previewDrag() {
+        const { last, inverse, start, node, scale } = drag;
+        drag.frame = 0;
+        const point = new DOMPoint(last.clientX, last.clientY).matrixTransform(inverse);
+        let dx = point.x - start.x, dy = point.y - start.y;
+        if (!drag.moved && Math.hypot(dx, dy) * scale < 3) return;
+        if (!drag.moved) {
+          measureDrag();
+          drag.moved = true;
+          html.dataset.directEdit = node ? 'dragging' : 'marquee';
+          if (popup) popup.hidden = true;
+        }
+        const { items, limit } = drag;
+        if (!node) {
+          const left = Math.min(point.x, start.x), top = Math.min(point.y, start.y);
+          const right = Math.max(point.x, start.x), bottom = Math.max(point.y, start.y);
+          marquee.replaceChildren(shape('rect', { x: left, y: top, width: right - left, height: bottom - top }));
+          drag.matches = drag.peers.filter(({ box }) => box.right >= left && box.left <= right && box.bottom >= top && box.top <= bottom);
+          drawRings([...items.map(item => item.card), ...drag.matches.map(peer => peer.box)]);
+          return;
+        }
+        guides.replaceChildren();
+        if (!last.altKey && last.shiftKey) {
+          const { before } = items.find(item => item.node === node);
+          dx = Math.round((before.dx + dx) / 8) * 8 - before.dx;
+          dy = Math.round((before.dy + dy) / 8) * 8 - before.dy;
+        } else if (!last.altKey) {
+          const x = snap('x', dx), y = snap('y', dy);
+          if (x) dx = x.delta;
+          if (y) dy = y.delta;
+          if (x) guide('x', x, dy);
+          if (y) guide('y', y, dx);
+        }
+        dx = clamp(dx, limit.left, limit.right);
+        dy = clamp(dy, limit.top, limit.bottom);
+        rings.setAttribute('transform', 'translate(' + dx + ' ' + dy + ')');
+        drag.changes = translate(items, dx, dy);
+        write(drag.changes, 'after');
+      }
+      function queueDrag(event) {
+        if (!drag || drag.pointer !== event.pointerId) return;
+        drag.last = event;
+        if (!drag.frame) drag.frame = requestAnimationFrame(previewDrag);
+      }
+      function endDrag(event) {
+        if (!drag || (event && drag.pointer !== event.pointerId)) return;
+        const save = event?.type === 'pointerup';
+        if (drag.frame) cancelAnimationFrame(drag.frame);
+        if (save) {
+          drag.last = event;
+          previewDrag();
+        }
+        const { node, toggle, changes, target, pointer, matches, moved } = drag;
+        drag = null;
+        if (moved) {
+          html.dataset.directEdit = 'movable';
+          guides.replaceChildren();
+          marquee.replaceChildren();
+        }
+        if (target.hasPointerCapture(pointer)) target.releasePointerCapture(pointer);
+        if (changes) {
+          if (save && commit(changes)) return;
+          if (!save) write(changes, 'before');
+        } else if (save && matches) {
+          return selectNodes([...selection, ...matches.map(peer => peer.node)], matches[0]?.node || selection.values().next().value);
+        } else if (save && node && !moved) {
+          if (toggle) return selectNodes([...selection].filter(other => other !== node), node);
+          if (!event.shiftKey && selection.size > 1) selectNodes([node], node);
+          return;
+        }
+        refreshSelection();
+      }
+      function cancelDrag() { endDrag(null); }
+
+      // Panels live outside the SVG and follow both the camera and the
+      // visual viewport (including a phone's on-screen keyboard).
+      function edgeRect(edge) {
+        if (edge.plate?.isConnected && edge.pill) return edge.pill.getBoundingClientRect();
+        const path = edge.path;
+        const mid = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM());
+        return new DOMRect(mid.x - 4, mid.y - 4, 8, 8);
+      }
+      function positionEditor() {
+        if (!active() || drag?.moved) return;
+        const viewport = window.visualViewport;
+        const left = (viewport?.offsetLeft || 0) + 8, top = (viewport?.offsetTop || 0) + 8;
+        const right = left + (viewport?.width || innerWidth) - 16, bottom = top + (viewport?.height || innerHeight) - 16;
+        function place(control, anchor, avoid = []) {
+          const w = control.offsetWidth, h = control.offsetHeight;
+          const x = (anchor.left + anchor.right - w) / 2;
+          const y = (anchor.top + anchor.bottom - h) / 2;
+          const above = anchor.top - h - 12, below = anchor.bottom + 12;
+          const choices = control === input ? [[x, y]] : [[x, above], [x, below]];
+          if (control === popup) {
+            // Slide just past the label/card blocking the preferred slot.
+            // Try only nearby obstacles so placement stays local on large maps.
+            const cx = clamp(x, left, right - w);
+            for (const box of avoid) {
+              if (box === anchor || box.right < cx || box.left > cx + w) continue;
+              for (const cy of [above, below]) {
+                if (box.top > cy + h + 6 || box.bottom < cy - 6) continue;
+                choices.push([box.left - w - 8, cy], [box.right + 8, cy]);
+                choices.push([x, box.top - h - 8], [x, box.bottom + 8]);
+              }
+            }
+            choices.push([anchor.right + 12, y], [anchor.left - w - 12, y]);
+          }
+          let best = Number.MAX_VALUE, position;
+          for (const [px, py] of choices) {
+            const cx = clamp(px, left, right - w), cy = clamp(py, top, bottom - h);
+            let cost = Math.abs(x - cx) + 2 * Math.min(Math.abs(above - cy), Math.abs(below - cy));
+            for (const box of avoid) {
+              const dx = Math.min(cx + w, box.right + 4) - Math.max(cx, box.left - 4);
+              const dy = Math.min(cy + h, box.bottom + 4) - Math.max(cy, box.top - 4);
+              if (dx > 0 && dy > 0) cost += dx * dy * (box === anchor ? 100 : 1);
+            }
+            if (cost < best) {
+              position = [cx, cy];
+              best = cost;
+            }
+            if (!cost) break;
+          }
+          control.style.left = Math.round(position[0]) + 'px';
+          control.style.top = Math.round(position[1]) + 'px';
+        }
+        const dock = bar.parentElement.getBoundingClientRect();
+        if (popover) {
+          if (popover === help) {
+            const header = document.querySelector('.header').getBoundingClientRect();
+            const room = Math.max(dock.top - Math.max(top, header.bottom + 4), bottom - dock.bottom);
+            help.style.maxHeight = Math.min(bottom - top, Math.max(120, room - 12)) + 'px';
+          }
+          place(popover, dock, [dock]);
+        }
+        if (!draft.hidden) place(draft, dock, [dock]);
+        if (!status.hidden) place(status, draft.hidden ? dock : draft.getBoundingClientRect(), [dock]);
+        if (editing) {
+          const { owner, key, text } = editing;
+          const rect = owner.state[key] ? text.getBoundingClientRect() :
+            owner.path ? edgeRect(owner) : owner.card.getBoundingClientRect();
+          const anchor = text.isConnected ? text : owner.el || owner.path;
+          const style = getComputedStyle(anchor);
+          const matrix = anchor.getScreenCTM();
+          input.style.fontFamily = style.fontFamily;
+          input.style.fontWeight = style.fontWeight;
+          input.style.fontStyle = style.fontStyle;
+          input.style.textAlign = text.hasAttribute('data-card-width') ? 'start' : '';
+          input.style.fontSize = clamp((parseFloat(style.fontSize) || 12) * Math.hypot(matrix.c, matrix.d), compact?.matches ? 16 : 13, 36) + 'px';
+          const minimum = owner.card ? clamp(owner.card.getBoundingClientRect().width - 16, 128, 300) : 128;
+          input.style.width = Math.min(right - left, Math.max(minimum, rect.width + 16, textWidth(input, input.value) + 24)) + 'px';
+          place(input, rect);
+        } else if (popup && !popup.hidden) {
+          const rect = selectedEdge ? edgeRect(selectedEdge) : rings.getBoundingClientRect();
+          const canvas = svg.parentElement.getBoundingClientRect();
+          const visible = rect.right >= Math.max(left, canvas.left) && rect.left <= Math.min(right, canvas.right) &&
+            rect.bottom >= Math.max(top, canvas.top) && rect.top <= Math.min(bottom, canvas.bottom);
+          popup.style.visibility = visible ? '' : 'hidden';
+          if (!visible) return;
+          const avoid = [rect, dock, document.querySelector('.toolbar').getBoundingClientRect(), document.querySelector('.header').getBoundingClientRect()];
+          const legend = svg.querySelector('[data-legend]');
+          if (legend) avoid.push(legend.getBoundingClientRect());
+          if (!draft.hidden) avoid.push(draft.getBoundingClientRect());
+          if (!status.hidden) avoid.push(status.getBoundingClientRect());
+          nodes.forEach(node => { if (!selection.has(node)) avoid.push(node.card.getBoundingClientRect()); });
+          groups.forEach(group => avoid.push(group.label.text.getBoundingClientRect()));
+          edges.forEach(edge => { if (edge.pill && !edge.state.hidden && edge.state.label) avoid.push(edge.pill.getBoundingClientRect()); });
+          place(popup, rect, avoid);
+        }
+      }
+      function schedulePosition() {
+        if (!positionFrame && active() && (editing || popup || popover || !draft.hidden || !status.hidden)) {
+          positionFrame = requestAnimationFrame(() => {
+            positionFrame = 0;
+            positionEditor();
+          });
+        }
+      }
+      function showSwatches(open) {
+        swatches.hidden = !open;
+        toneButton.setAttribute('aria-expanded', String(open));
+      }
+      function closePopover() {
+        if (popover) {
+          popover.hidden = true;
+          const trigger = byId(popover === help ? 'edit-help' : 'edit-files');
+          trigger.setAttribute('aria-expanded', 'false');
+          if (popover.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+          popover = null;
+        }
+        if (popup && !editing && !drag?.moved) popup.hidden = false;
+        if (pendingDraft) draft.hidden = false;
+      }
+      function togglePopover(panel) {
+        const open = popover !== panel;
+        closePopover();
+        if (open) {
+          showSwatches(false);
+          if (popup) popup.hidden = true;
+          draft.hidden = true;
+          status.hidden = true;
+          popover = panel;
+          panel.hidden = false;
+          byId(panel === help ? 'edit-help' : 'edit-files').setAttribute('aria-expanded', 'true');
+          (panel === files ? panel.querySelector('button:enabled') : panel).focus({ preventScroll: true });
+        }
+        positionEditor();
+      }
+      function layoutBar() {
+        closePopover();
+        const trigger = byId('edit-files');
+        const collapse = compact?.matches || svg.clientHeight > innerHeight;
+        trigger.hidden = !collapse;
+        // Use the very same controls and listeners in the mobile file menu.
+        if (collapse) files.append(copyButton, patchButton, importButton);
+        else trigger.before(copyButton, patchButton, importButton);
+        schedulePosition();
+      }
+      function notify(text) {
+        status.textContent = text;
+        status.hidden = false;
+        positionEditor();
+        clearTimeout(statusTimer);
+        statusTimer = setTimeout(() => { status.hidden = true; }, 2400);
+      }
+
+      function startText(field) {
+        if (!field || !active() || drag) return;
+        closePopover();
+        showSwatches(false);
+        if (popup) popup.hidden = true;
+        editing = field;
+        input.value = field.owner.state[field.key];
+        input.hidden = false;
+        positionEditor();
+        input.focus({ preventScroll: true });
+        input.select();
+      }
+      function finishText(save) {
+        if (!editing) return;
+        const { owner, key } = editing;
+        editing = null;
+        input.hidden = true;
+        const value = input.value.trim();
+        if (save && validText(owner, key, value) && value !== owner.state[key]) {
+          const fields = { [key]: value };
+          if (owner.path && !value) fields.hidden = false;
+          commit([change(owner, fields)]);
+        } else refreshSelection();
+      }
+      function handleClick(event) {
+        event.preventDefault();
+        event.stopPropagation();
+        const { node, edge, field } = hit(event);
+        if (event.type === 'click' && event.detail !== 0) {
+          if (fixedLayout && event.pointerType === 'touch') {
+            if (edge) selectEdge(edge);
+            else if (node) selectNodes([node], node);
+          }
+          return;
+        }
+        if (edge && !edge.label) createEdgeLabel(edge);
+        if (node && !selection.has(node)) selectNodes([node], node);
+        startText(field || edge?.label || (node?.state.sublabel === '' && !node.sublabel.added ? node.sublabel : node?.label));
+      }
+      function handleKey(event) {
+        if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+        const { target } = event;
+        const key = event.key.toLowerCase();
+        if (target === input && editing) {
+          const { owner } = editing;
+          if (key === 'tab' && owner.el && owner.sublabel &&
+            (event.shiftKey ? editing === owner.sublabel : editing === owner.label)) {
+            event.preventDefault();
+            finishText(true);
+            startText(event.shiftKey ? owner.label : owner.sublabel);
+          } else if (key === 'enter' || key === 'escape') {
+            event.preventDefault();
+            finishText(key === 'enter');
+            (owner.el || owner.hit || doneButton).focus({ preventScroll: true });
+          }
+          return;
+        }
+        if (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+        if (drag) {
+          if (key === 'escape') cancelDrag();
+          else if (key === 'alt' || key === 'shift') updateModifiers(event);
+          event.preventDefault();
+          return;
+        }
+        if (event.altKey) return;
+        if (event.metaKey || event.ctrlKey) {
+          if (key === 'z') {
+            event.preventDefault();
+            if (event.shiftKey) redo();
+            else undo();
+          }
+          return;
+        }
+        if (Archify.preset.isOpen() || Archify.exportMenu.isOpen()) return;
+        if (key === 'escape') {
+          event.preventDefault();
+          if (popover) closePopover();
+          else if (!swatches.hidden) {
+            showSwatches(false);
+            toneButton.focus({ preventScroll: true });
+            positionEditor();
+          } else exit();
+        } else if (key === '?') {
+          event.preventDefault();
+          togglePopover(help);
+        } else if (['r', 'm', 'l', 'f', '/'].includes(key)) {
+          exit();
+        } else if (key === ' ') {
+          if (!event.repeat) space = target;
+          html.dataset.editPan = '';
+          event.preventDefault();
+          event.stopPropagation();
+        } else {
+          const node = nodes.get(target.closest('g[data-node-id]')?.dataset.nodeId);
+          const rail = target.closest('[data-relationship-hit-key]');
+          const delta = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[key];
+          if (delta && swatches.contains(target)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const options = Array.from(swatches.children);
+            options[(options.indexOf(target) + delta[0] + delta[1] + options.length) % options.length].focus({ preventScroll: true });
+          } else if (delta && selection.size && (node || popup?.contains(target) || target === document.body)) {
+            event.preventDefault();
+            event.stopPropagation();
+            const amount = event.shiftKey ? 8 : 1;
+            if (!fixedLayout) nudge(delta[0] * amount, delta[1] * amount);
+          } else if (key === 'enter' && (node || rail)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (node) startText(event.shiftKey && node.sublabel || node.label);
+            else if (selectedEdge) byId('edit-label').click();
+          } else if (rail && delta) {
+            event.stopPropagation();
+            event.preventDefault();
+            const targets = Array.from(edges.values(), edge => !edge.labelOwner && edge.hit).filter(Boolean);
+            targets[(targets.indexOf(rail) + delta[0] + delta[1] + targets.length) % targets.length]?.focus();
+          }
+        }
+      }
+      function updateModifiers(event) {
+        if (!drag) return;
+        const { clientX, clientY, pointerId } = drag.last;
+        queueDrag({ clientX, clientY, pointerId, shiftKey: event.shiftKey, altKey: event.altKey });
+      }
+      function releaseSpace(event) {
+        const target = space;
+        space = false;
+        delete html.dataset.editPan;
+        if (event && target && target !== true && target === document.activeElement) {
+          if (target.matches('button')) target.click();
+          else if (selectedEdge) byId('edit-label').click();
+          else startText(nodes.get(target.closest('g[data-node-id]')?.dataset.nodeId)?.label);
+        }
+      }
+      function handleFocus(event) {
+        event.stopPropagation();
+        const { node, edge } = hit(event);
+        if (node && !selection.has(node)) selectNodes([node]);
+        if (edge && edge !== selectedEdge) selectEdge(edge);
+      }
+      function outside(event) {
+        const target = event.target;
+        if (!nodePanel.contains(target) && !swatches.hidden) {
+          showSwatches(false);
+          schedulePosition();
+        }
+        if (!target.closest('#edit-help, #edit-files') && !popover?.contains(target)) closePopover();
+        if (!target.closest('.edit-panel, .diagram-nav, #direct-edit-input, .diagram-container > svg') && !space) clearSelection();
+      }
+      function enter() {
+        if (active() || button.hidden || (typeof window.matchMedia === 'function' && window.matchMedia('print').matches)) return active();
+        const close = { restoreFocus: false, preserveView: true };
+        if (Archify.exportMenu.isOpen()) Archify.exportMenu.close(false);
+        if (Archify.preset.isOpen()) Archify.preset.close(false);
+        if (Archify.guide.isOpen()) Archify.guide.close(close);
+        if (Archify.finder.isOpen()) Archify.finder.close(close);
+        if (Archify.radar.isOpen()) Archify.radar.close(close);
+        if (Archify.routeProbe.active()) Archify.routeProbe.clear(close);
+        if (Archify.semanticLens.isOpen()) Archify.semanticLens.close(close);
+        if (Archify.semanticLens.active()) Archify.semanticLens.clear(close);
+        Archify.semanticLens.clearPreview();
+        Archify.focus.clear({ preserveView: true, updateUrl: !!Archify.focus.active() });
+        if (!nodes.size) indexDiagram();
+        session = new AbortController();
+        const capture = { capture: true, signal: session.signal };
+        const stop = event => event.stopPropagation();
+        svg.addEventListener('pointerover', stop, capture);
+        svg.addEventListener('focusin', handleFocus, capture);
+        svg.addEventListener('pointerdown', startDrag, capture);
+        svg.addEventListener('pointermove', queueDrag, capture);
+        svg.addEventListener('pointerup', endDrag, capture);
+        svg.addEventListener('pointercancel', endDrag, capture);
+        svg.addEventListener('lostpointercapture', endDrag, capture);
+        svg.addEventListener('click', handleClick, capture);
+        svg.addEventListener('dblclick', handleClick, capture);
+        document.addEventListener('keydown', handleKey, capture);
+        document.addEventListener('keyup', event => {
+          if (event.key === ' ') releaseSpace(event);
+          if (event.key === 'Alt' || event.key === 'Shift') updateModifiers(event);
+        }, capture);
+        document.addEventListener('pointerdown', outside, capture);
+        window.addEventListener('resize', schedulePosition, capture);
+        window.addEventListener('scroll', schedulePosition, capture);
+        window.visualViewport?.addEventListener('resize', schedulePosition, capture);
+        window.visualViewport?.addEventListener('scroll', schedulePosition, capture);
+        compact?.addEventListener?.('change', layoutBar, capture);
+        window.addEventListener('blur', () => { releaseSpace(); cancelDrag(); }, { signal: session.signal });
+        window.addEventListener('pagehide', () => finishText(true), { signal: session.signal });
+        html.dataset.directEdit = fixedLayout ? 'labels' : 'movable';
+        overlay = shape('g', { 'data-edit-overlay': '', class: 'no-print', 'aria-hidden': 'true', 'pointer-events': 'none' });
+        rings = shape('g', { 'data-edit-selection': '' });
+        guides = shape('g', {});
+        marquee = shape('g', { 'data-edit-marquee': '' });
+        overlay.append(rings, guides, marquee);
+        svg.append(overlay);
+        button.setAttribute('aria-pressed', 'true');
+        byId('edit-locked').hidden = !fixedLayout;
+        bar.hidden = false;
+        layoutBar();
+        offerDraft();
+        updateBar();
+        doneButton.focus({ preventScroll: true });
+        return true;
+      }
+      function exit() {
+        if (!active()) return false;
+        finishText(true);
+        cancelDrag();
+        releaseSpace();
+        showSwatches(false);
+        closePopover();
+        clearSelection();
+        clearTimeout(statusTimer);
+        status.hidden = draft.hidden = true;
+        if (positionFrame) cancelAnimationFrame(positionFrame);
+        positionFrame = 0;
+        overlay.remove();
+        session.abort();
+        session = null;
+        delete html.dataset.directEdit;
+        button.setAttribute('aria-pressed', 'false');
+        bar.hidden = true;
+        button.focus({ preventScroll: true });
+        return false;
+      }
+      function toggle() { return active() ? exit() : enter(); }
+
+      button.hidden = window.self !== window.top || html.dataset.embed === 'true' || !svg.querySelector('g[data-node-id]');
+      button.addEventListener('click', toggle);
+      undoButton.addEventListener('click', undo);
+      redoButton.addEventListener('click', redo);
+      resetButton.addEventListener('click', reset);
+      doneButton.addEventListener('click', exit);
+      input.addEventListener('blur', () => finishText(true));
+      input.addEventListener('input', schedulePosition);
+      byId('edit-help').addEventListener('click', () => togglePopover(help));
+      byId('edit-files').addEventListener('click', () => togglePopover(files));
+      patchButton.addEventListener('click', closePopover);
+      copyButton.addEventListener('click', async () => {
+        const current = session;
+        const copied = await copyReaderText(JSON.stringify(patch(), null, 2) + '\n');
+        if (current && session === current) {
+          closePopover();
+          notify(viewerText(copied ? 'viewer.common.copied' : 'viewer.common.copyFailed'));
+        }
+      });
+      importButton.addEventListener('click', () => {
+        closePopover();
+        file.click();
+      });
+      file.addEventListener('change', async () => {
+        const current = session;
+        const selected = file.files[0];
+        file.value = '';
+        if (!selected || !current) return;
+        let json;
+        try { if (selected.size <= 1024 * 1024) json = await selected.text(); } catch (_) {}
+        if (session === current) notify(message(applyPatch(json) ? 'applied' : 'invalid'));
+      });
+      byId('edit-restore').addEventListener('click', () => resolveDraft(true));
+      byId('edit-discard').addEventListener('click', () => resolveDraft(false));
+      byId('edit-text').addEventListener('click', () => startText(selection.values().next().value.label));
+      byId('edit-label').addEventListener('click', () => {
+        if (!selectedEdge.label) createEdgeLabel(selectedEdge);
+        startText(selectedEdge.label);
+      });
+      visibility.addEventListener('click', () => commit([change(selectedEdge, { hidden: !selectedEdge.state.hidden })]));
+      styleButton.addEventListener('click', () => {
+        const stroke = selectedEdge.shared || [selectedEdge];
+        commit(stroke.map(edge => change(edge, { dashed: !selectedEdge.state.dashed })));
+      });
+      function resetSelected() {
+        const owner = selectedEdge || selection.values().next().value;
+        commit((owner.shared || [owner]).map(item => change(item, item.base)));
+      }
+      byId('edit-reset-node').addEventListener('click', resetSelected);
+      byId('edit-reset-edge').addEventListener('click', resetSelected);
+      alignPanel.addEventListener('click', event => {
+        const action = event.target.closest('[data-align]')?.dataset.align;
+        if (action) align(action);
+      });
+      toneButton.addEventListener('click', () => {
+        if (!swatches.children.length) tones.forEach(tone => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.title = viewerKindLabel(tone);
+          btn.setAttribute('aria-label', btn.title);
+          btn.dataset.tone = tone;
+          btn.style.setProperty('--tone', 'var(--' + tone + '-stroke)');
+          const dot = document.createElement('span');
+          dot.className = 'edit-dot';
+          btn.append(dot);
+          btn.addEventListener('click', () => {
+            const node = selection.values().next().value;
+            showSwatches(false);
+            commit([change(node, { tone })]);
+            toneButton.focus({ preventScroll: true });
+            positionEditor();
+          });
+          swatches.append(btn);
+        });
+        showSwatches(swatches.hidden);
+        refreshSelection();
+        if (!swatches.hidden) swatches.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      });
+
+      return { active, enter, exit, toggle, undo, redo, reset, patch, applyPatch, syncSurface, schedulePosition };
+    })();
+
+
     /* ============================================================
        Global keyboard shortcuts
        ? -> open Diagram Guide
        T -> toggle theme
        S -> cycle visual style
        E -> open export menu
+       Shift+E -> toggle direct editing
          F -> toggle presentation stage
          M -> toggle Semantic Radar
          L -> toggle Semantic Lens
@@ -9861,7 +13008,8 @@
         Archify.preset.cycle();
       } else if (e.key === 'e' || e.key === 'E') {
         e.preventDefault();
-        if (!Archify.exportMenu.isOpen()) Archify.exportMenu.open();
+        if (e.shiftKey) Archify.directEdit.toggle();
+        else if (!Archify.exportMenu.isOpen()) Archify.exportMenu.open();
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         Archify.presentation.toggle();
