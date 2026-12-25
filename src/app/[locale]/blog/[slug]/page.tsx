@@ -13,6 +13,7 @@ import { CodeBlock } from "@/components/CodeBlock";
 import { Mermaid } from "@/components/Mermaid";
 import { ArticleVideo } from "@/components/ArticleVideo";
 import { ArchifyDiagram } from "@/components/ArchifyDiagram";
+import { CodexRoleShares, MicrosoftUsageRanges } from "@/components/TokenBudgetFigures";
 import { AgentOptimizerChart } from "@/components/AgentOptimizerChart";
 import { AgentOptimizerEvolution } from "@/components/AgentOptimizerEvolution";
 import { AgentOptimizerBaselineFiles } from "@/components/AgentOptimizerBaselineFiles";
@@ -242,6 +243,8 @@ function getMdxComponents(locale: string) {
     ArchifyDiagram: ({ slug, name }: { slug: string; name: string }) => (
       <ArchifyDiagram slug={slug} name={name} locale={locale} />
     ),
+    MicrosoftUsageRanges: () => <MicrosoftUsageRanges locale={locale} />,
+    CodexRoleShares: () => <CodexRoleShares locale={locale} />,
     AgentOptimizerChart: ({ name }: { name: string }) => <AgentOptimizerChart name={name} locale={locale} />,
     AgentOptimizerEvolution: () => <AgentOptimizerEvolution locale={locale} />,
     AgentOptimizerBaselineFiles: () => <AgentOptimizerBaselineFiles locale={locale} />,
