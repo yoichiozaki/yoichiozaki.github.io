@@ -1,5 +1,5 @@
 export { InteractiveDemo } from "./InteractiveDemo";
-export { TheUsual } from "./TheUsual";
+export { FortyYenAnswer } from "./FortyYenAnswer";
 export { StepPlayerControls } from "./StepPlayerControls";
 export { stepPlayerAriaLabels } from "./stepPlayerAriaLabels";
 export { useStepPlayer } from "./useStepPlayer";

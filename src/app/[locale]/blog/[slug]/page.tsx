@@ -30,7 +30,7 @@ import { remarkMermaid } from "@/lib/remark-mermaid";
 import { SeattleVancouverMap } from "@/components/StorytellingMapLazy";
 import {
   InteractiveDemo,
-  TheUsual,
+  FortyYenAnswer,
   GoRoutineVisualizer,
   GCVisualizer,
   GCTaxonomy,
@@ -265,7 +265,7 @@ function getMdxComponents(locale: string) {
     AgenticErrorsTogether: () => <AgenticErrorsTogether locale={locale} />,
     SeattleVancouverMap: () => <SeattleVancouverMap locale={locale} />,
     InteractiveDemo,
-    TheUsual: ({ children }: { children: ReactNode }) => <TheUsual locale={locale}>{children}</TheUsual>,
+    FortyYenAnswer: ({ children }: { children: ReactNode }) => <FortyYenAnswer locale={locale}>{children}</FortyYenAnswer>,
     GoRoutineVisualizer: () => <GoRoutineVisualizer locale={locale} />,
     GCVisualizer: () => <GCVisualizer locale={locale} />,
     GCTaxonomy: () => <GCTaxonomy locale={locale} />,
