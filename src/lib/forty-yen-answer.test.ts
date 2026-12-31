@@ -12,7 +12,7 @@ import messagesJa from "../../messages/ja.json";
 import { getPostBySlug } from "./blog";
 import {
   allDark, ANSWER_YEN, BOW_MAX, BUDGET_YEN, COURTESY_MAX, DOUBTS, doubtYen, isDark, LETTER_YEN, letterEnding, nextPerson,
-  pagesFor, people, sealEnding, windows, YEN_PER_TOKEN, type EndingId,
+  pagesFor, people, rankOf, sealEnding, windows, YEN_PER_TOKEN, type EndingId,
 } from "./forty-yen-answer";
 
 const endings = people.flatMap((person) => person.endings as readonly EndingId[]);
@@ -72,6 +72,8 @@ describe("四十円の答え", () => {
     expect(pagesFor(BUDGET_YEN)).toBe(30_000);
     expect([0, 1, DOUBTS].map(doubtYen)).toEqual([40, 100_000_000, BUDGET_YEN]);
     expect([...LETTER_YEN].sort((a, b) => a - b)).toEqual([...LETTER_YEN]);
+    // Spending moves her up the ranking, but nobody catches the machine that never stopped.
+    expect([0, 1, 2, DOUBTS].map((n) => rankOf(doubtYen(n)))).toEqual([8_412, 311, 26, 2]);
   });
 
   it("reaches all three endings from the courtesy knob and from the tilt of the seal", () => {
@@ -79,7 +81,7 @@ describe("四十円の答え", () => {
     expect([0, 7, 8, 12, 45, 46, BOW_MAX].map(sealEnding)).toEqual(["upright", "upright", "tilted", "tilted", "tilted", "deep", "deep"]);
   });
 
-  it("has the same screens in both languages, with a line for every notch and doubt", () => {
+  it("has the same screens in both languages, with a letter for every notch and a round for every doubt", () => {
     const shape = (value: unknown): unknown =>
       Array.isArray(value) ? value.map(shape)
       : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort().map(([k, v]) => [k, shape(v)]))
@@ -87,10 +89,12 @@ describe("四十円の答え", () => {
     expect(shape(copy.en)).toEqual(shape(copy.ja));
     for (const { manager, rookie } of Object.values(copy)) {
       expect(manager.letter).toHaveLength(COURTESY_MAX + 1);
-      expect(rookie.mutters).toHaveLength(DOUBTS);
-      expect(rookie.replies).toHaveLength(DOUBTS + 1);
+      expect(rookie.rounds).toHaveLength(DOUBTS);
       // The answer comes full circle, and it is still in the letter until the letter grows too long to show it.
-      expect(rookie.replies.at(-1)).toBe(rookie.replies[0]);
+      expect(rookie.rounds.map((round) => round.reply).indexOf(manager.letter[0])).toBe(DOUBTS - 1);
+      // The list and its summary make up the thirty thousand pages of the ending.
+      const pages = rookie.list.tools.map(({ out }) => Number(out[0].replace(/\D/g, "")));
+      expect(pages.reduce((sum, n) => sum + n, 0)).toBe(pagesFor(BUDGET_YEN));
       for (const letter of manager.letter.slice(0, 4)) expect(letter).toContain(manager.letter[0]);
     }
   });

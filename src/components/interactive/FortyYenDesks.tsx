@@ -1,32 +1,23 @@
 "use client";
 
 import Image from "next/image";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type messagesJa from "../../../messages/ja.json";
+import { useState, type ReactNode } from "react";
 import {
-  ANSWER_YEN, BOW_MAX, BUDGET_YEN, COURTESY_MAX, DOUBTS, doubtYen, LETTER_YEN, letterEnding, pagesFor, sealEnding, YEN_PER_TOKEN,
-  type EndingId, type Person, type Read,
+  ANSWER_YEN, BOW_MAX, COURTESY_MAX, LETTER_YEN, letterEnding, pagesFor, sealEnding, YEN_PER_TOKEN, type Person,
 } from "@/lib/forty-yen-answer";
-import { useReducedMotion } from "../figure-motion";
+import { Count, fill, yen, type Copy, type ScreenProps } from "./FortyYenParts";
+import { RookieDesk } from "./FortyYenTerminal";
 
 /**
- * The six screens of 「四十円の答え」. The higher the floor, the fewer the words: a chat and a mail program on the third,
+ * The six screens of 「四十円の答え」. The higher the floor, the fewer the words: a terminal and a mail program on the third,
  * a graph and a form on the twentieth, a table and a single sheet of paper on the fortieth.
  */
-
-export type Copy = typeof messagesJa.fortyYen;
-export type DeskProps = { person: Person; read: Read; ending?: EndingId; onEnd: (ending: EndingId) => void; t: Copy };
-type Props = Omit<DeskProps, "person">;
 
 const art = "/images/forty-yen-answer";
 const paper = "bg-[#fdf6e2] text-[#0b2c3b]";
 const focus = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#c4310f]";
 const key = `relative min-h-12 cursor-pointer rounded-md border border-[#0b3648]/40 bg-[#fffaf0] px-3 py-2.5 text-sm font-semibold text-[#0b2c3b] shadow-[0_3px_0_#0b3648] transition hover:bg-white active:translate-y-0.5 active:shadow-none disabled:cursor-default disabled:opacity-45 disabled:shadow-none motion-reduce:transition-none sm:text-base ${focus}`;
 const slider = `h-11 w-full cursor-pointer accent-[#c4310f] disabled:cursor-default ${focus}`;
-
-const fill = (text: string, values: Record<string, string>) =>
-  Object.entries(values).reduce((s, [k, v]) => s.replace(`{${k}}`, v), text);
-const yen = (n: number, t: Copy) => fill(t.yen, { n: n.toLocaleString("en-US") });
 
 /** Marks a choice whose ending the reader has already seen. */
 function Seen({ when, t }: { when: boolean; t: Copy }) {
@@ -36,34 +27,6 @@ function Seen({ when, t }: { when: boolean; t: Copy }) {
       <span aria-hidden>✓</span><span className="sr-only">{t.read}</span>
     </span>
   );
-}
-
-/** A figure on the meter runs up to its new value; it lands at once when the reader prefers less motion. */
-function Yen({ value, t }: { value: number; t: Copy }) {
-  const box = useRef<HTMLSpanElement>(null);
-  const shown = useRef(value);
-  const reduced = useReducedMotion();
-  const label = yen(value, t);
-  useLayoutEffect(() => {
-    const el = box.current;
-    const from = shown.current;
-    shown.current = value;
-    if (!el || reduced || from === value) return;
-    let frame = 0;
-    const start = performance.now();
-    const step = (now: number) => {
-      const p = Math.min(1, (now - start) / 900);
-      const at = Math.round((from + (value - from) * p ** 2) / YEN_PER_TOKEN) * YEN_PER_TOKEN;
-      el.textContent = p === 1 ? label : yen(at, t);
-      if (p < 1) frame = requestAnimationFrame(step);
-    };
-    frame = requestAnimationFrame(step);
-    return () => {
-      cancelAnimationFrame(frame);
-      el.textContent = label;
-    };
-  }, [value, label, reduced, t]);
-  return <span ref={box} className="tabular-nums">{label}</span>;
 }
 
 /** An answer on its strip of paper, torn into the tokens it is charged by. */
@@ -97,74 +60,9 @@ function Frame({ title, aside, tone = "bg-[#0b3648]", children }: { title: strin
   );
 }
 
-/* ── Third floor, the firm: a chat with the machine, and a meter ───────────────────────── */
-
-function RookieDesk({ read, ending, onEnd, t }: Props) {
-  const c = t.rookie;
-  const [doubts, setDoubts] = useState(0);
-  // Once the machine has been doubted there is no handing in before the budget is gone.
-  const midway = doubts > 0 && doubts < DOUBTS;
-  const spent = ending === "others" ? BUDGET_YEN : doubtYen(doubts);
-  // The talk scrolls inside its window, so that the buttons stay under the reader's finger.
-  const talk = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    talk.current?.scrollTo({ top: talk.current.scrollHeight });
-  }, [doubts, ending]);
-  const said = (text: string) => <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-sm bg-[#e5b02f] px-4 py-2 text-[#0b2c3b]">{text}</p>;
-  return (
-    <Frame
-      title={c.title}
-      aside={<span className="font-mono text-sm text-[#ffd766]">{c.meter} <Yen value={spent} t={t} /></span>}
-    >
-      <div aria-hidden className="h-1.5 bg-[#04202e]">
-        <div className="h-full bg-[#e5b02f] transition-[width] duration-900 motion-reduce:transition-none" style={{ width: `${(spent / BUDGET_YEN) * 100}%` }} />
-      </div>
-      <div
-        ref={talk} role="log" aria-label={c.title} tabIndex={0}
-        className="scheme-dark max-h-[27rem] space-y-3 overflow-y-auto overscroll-contain px-4 py-5 text-[0.95rem] leading-relaxed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#ffd766] sm:px-6"
-      >
-        {said(c.question)}
-        <Tokens words={t.answer} t={t} />
-        {c.replies.slice(1, doubts + 1).map((reply, i) => (
-          <div key={i} className="space-y-3">
-            {said(c.doubt)}
-            <div className="space-y-0.5 border-l-2 border-[#5f9aa3] pl-3 text-sm text-[#a9cbd0]">
-              <span className="text-xs">{c.thinking}</span>
-              {c.mutters[i].map((line, j) => (
-                <p key={line} className="animate-fade-in-up" style={{ animationDelay: `${j * 260}ms` }}>{line}</p>
-              ))}
-            </div>
-            <p className={`${paper} animate-fade-in-up w-fit max-w-[90%] rounded-2xl rounded-bl-sm px-4 py-2 font-serif text-lg`} style={{ animationDelay: `${c.mutters[i].length * 260}ms` }}>{reply}</p>
-          </div>
-        ))}
-        {ending === "others" && said(c.others)}
-      </div>
-      {!ending && (
-        <div className="space-y-3 bg-[#04202e]/60 p-4">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <button type="button" className={key} disabled={doubts === DOUBTS} onClick={() => setDoubts(doubts + 1)}>
-              {c.doubt}<Seen when={read.has("doubt")} t={t} />
-            </button>
-            <button type="button" className={key} disabled={doubts > 0} onClick={() => onEnd("others")}>
-              {c.others}<Seen when={read.has("others")} t={t} />
-            </button>
-            <button type="button" className={`${key} bg-[#ffe3a0]`} disabled={midway} onClick={() => onEnd(doubts ? "doubt" : "forty")}>
-              {midway ? c.left : c.submit}<Seen when={read.has(doubts ? "doubt" : "forty")} t={t} />
-            </button>
-          </div>
-          <details className="text-sm text-[#a9cbd0]">
-            <summary className="flex min-h-11 cursor-text list-none items-center rounded-md border border-white/20 px-3 focus-visible:outline-2 focus-visible:outline-[#ffd766]">{c.placeholder}</summary>
-            <p className="px-3 pt-2">{c.free}</p>
-          </details>
-        </div>
-      )}
-    </Frame>
-  );
-}
-
 /* ── Twentieth floor, the firm: a letter that grows with its courtesy ─────────────────── */
 
-function ManagerDesk({ read, ending, onEnd, t }: Props) {
+function ManagerDesk({ read, ending, onEnd, t }: ScreenProps) {
   const c = t.manager;
   const [courtesy, setCourtesy] = useState(0);
   const fee = LETTER_YEN[courtesy];
@@ -178,7 +76,7 @@ function ManagerDesk({ read, ending, onEnd, t }: Props) {
     </div>
   );
   return (
-    <Frame title={c.title} aside={<span className="font-mono text-sm text-[#ffd766]"><Yen value={fee} t={t} /></span>}>
+    <Frame title={c.title} aside={<span className="font-mono text-sm text-[#ffd766]"><Count value={fee} format={(n) => yen(n, t)} /></span>}>
       <div className="grid gap-5 p-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:p-6">
         <div className="relative isolate mb-9">
           {/* The pile under the top page. */}
@@ -242,7 +140,7 @@ function Thing({ name, label, onPick, chosen, dim, seen, t }: {
   );
 }
 
-function PartnerDesk({ read, ending, onEnd, t }: Props) {
+function PartnerDesk({ read, ending, onEnd, t }: ScreenProps) {
   const c = t.partner;
   const things = [["slip", c.slip, "aloud"], ["cup", c.cup, "silence"], ["cards", c.cards, "cards"]] as const;
   return (
@@ -264,7 +162,7 @@ function PartnerDesk({ read, ending, onEnd, t }: Props) {
   );
 }
 
-function DirectorDesk({ read, ending, onEnd, t }: Props) {
+function DirectorDesk({ read, ending, onEnd, t }: ScreenProps) {
   const c = t.director;
   const [glasses, setGlasses] = useState(false);
   const [hush, setHush] = useState(false);
@@ -317,7 +215,7 @@ function Seal({ text, bow, delay }: { text: string; bow: number; delay?: number 
   );
 }
 
-function ChiefDesk({ read, ending, onEnd, t }: Props) {
+function ChiefDesk({ read, ending, onEnd, t }: ScreenProps) {
   const c = t.chief;
   const [bow, setBow] = useState(12);
   const at = c.line.length - 1;
@@ -369,7 +267,7 @@ function ChiefDesk({ read, ending, onEnd, t }: Props) {
 
 /* ── Third floor, the client: the answer arrives as company mail ──────────────────────── */
 
-function StaffDesk({ read, ending, onEnd, t }: Props) {
+function StaffDesk({ read, ending, onEnd, t }: ScreenProps) {
   const c = t.staff;
   const actions = [["home", c.home], ["reply", c.reply], ["box", c.box]] as const;
   return (
@@ -401,7 +299,7 @@ const desks = {
   rookie: RookieDesk, manager: ManagerDesk, partner: PartnerDesk, director: DirectorDesk, chief: ChiefDesk, staff: StaffDesk,
 };
 
-export function Desk({ person, ...props }: DeskProps) {
+export function Desk({ person, ...props }: ScreenProps & { person: Person }) {
   const Screen = desks[person.id];
   return <Screen {...props} />;
 }

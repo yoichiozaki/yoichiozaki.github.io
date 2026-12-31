@@ -10,7 +10,8 @@ import {
   allDark, isDark, nextPerson, people, windows, type EndingId, type Person, type Read,
 } from "@/lib/forty-yen-answer";
 import { useReducedMotion } from "../figure-motion";
-import { Desk, Tokens, type Copy } from "./FortyYenDesks";
+import { Desk, Tokens } from "./FortyYenDesks";
+import type { Copy } from "./FortyYenParts";
 import { InteractiveDemo } from "./InteractiveDemo";
 
 /**

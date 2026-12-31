@@ -39,6 +39,9 @@ export const BUDGET_YEN = 300_000_000;
 /** How often the new recruit can ask 「本当にそうですか」 before the budget is gone. */
 export const DOUBTS = 3;
 export const doubtYen = (doubts: number) => (doubts === 0 ? ANSWER_YEN : (BUDGET_YEN / DOUBTS) * doubts);
+export const doubtsFor = (yen: number) => Math.floor(yen / (BUDGET_YEN / DOUBTS));
+/** Her place in a firm of 8,412, by what she has spent. Somebody's machine has been thinking for three years. */
+export const rankOf = (yen: number) => [8_412, 311, 26, 2][doubtsFor(yen)];
 
 /** The manager's courtesy knob: what the letter costs at each notch. The last one uses up the budget. */
 export const LETTER_YEN = [ANSWER_YEN, 100, 300, 48_000, 3_600_000, 72_000_000, BUDGET_YEN] as const;
