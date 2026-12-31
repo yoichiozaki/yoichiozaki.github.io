@@ -10,34 +10,36 @@ import {
   allDark, isDark, nextPerson, people, windows, type EndingId, type Person, type Read,
 } from "@/lib/forty-yen-answer";
 import { useReducedMotion } from "../figure-motion";
-import { Desk, Tokens } from "./FortyYenDesks";
-import type { Copy } from "./FortyYenParts";
+import { Badge } from "./FortyYenBadge";
+import { Desk } from "./FortyYenDesks";
+import { art, Tokens, type Copy } from "./FortyYenParts";
 import { InteractiveDemo } from "./InteractiveDemo";
 
 /**
  * 「四十円の答え」: six people in two office towers receive the same four-token answer and each reads it as the answer
  * to a question of their own. The reader picks a lit window, works that person's screen, and gets one of three endings.
  *
- * The prose stays in the MDX, one <section id="..."> per scene and ending. The screens are in FortyYenDesks.tsx and the
- * paths in src/lib/forty-yen-answer.ts.
+ * The prose stays in the MDX, one <section id="..."> per scene and ending. The desks are gathered in FortyYenDesks.tsx,
+ * and the paths and sums are in src/lib/forty-yen-answer.ts.
  */
 
 type Visit = { person: Person; ending?: EndingId; turn: number };
 /** The parts of the card that take the reader's attention, named in data-place. */
 type Place = "towers" | "scene" | "desk" | "ending" | "coda";
 
-const art = "/images/forty-yen-answer";
+/** A story is set in Mincho, as in a paperback; the screens on the desks keep the plain type of screens. */
+const mincho = "[--font-display-serif:'Hiragino_Mincho_ProN','Noto_Serif_JP','BIZ_UDPMincho','Yu_Mincho',serif]";
 const facade =
   "bg-[#072c3d] bg-[image:repeating-linear-gradient(90deg,#1f5061_0_5px,transparent_5px_15px),repeating-linear-gradient(0deg,#1f5061_0_7px,transparent_7px_17px)]";
 const goAhead =
   "min-h-12 cursor-pointer rounded-md border border-[#0b3648] bg-[#0b3648] px-6 py-2.5 font-semibold text-[#fbeecb] transition-colors hover:bg-[#14506a] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent motion-reduce:transition-none dark:border-[#e5b02f]/60";
 const goElse =
   "min-h-11 cursor-pointer rounded px-2 text-sm text-muted-foreground underline decoration-dotted underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent";
-/** Across the street, and never quite the same street: each side sees the other. */
+/** What each window looks out on at the hour of the scene. The director's is on his desk. */
 const views = {
-  rookie: "view-3-client", manager: "view-20", partner: "view-40", director: "view-40", chief: "view-20", staff: "view-3",
+  rookie: ["view-3-morning", "morning"], manager: ["view-20", "middle"], partner: ["view-40", "top"], director: undefined,
+  chief: ["view-20", "middle"], staff: ["view-3", "low"],
 } as const;
-const mirrored: Person["id"][] = ["rookie", "manager"];
 
 function Window({ person, read, open, onEnter, t }: {
   person: Person; read: Read; open: boolean; onEnter: (person: Person) => void; t: Copy;
@@ -87,7 +89,9 @@ function Towers({ read, visit, onEnter, t }: {
       {[0, 2, 4].map((i) => (
         <Fragment key={i}>
           <Window person={windows[i]} read={read} open={visit?.person === windows[i]} onEnter={onEnter} t={t} />
-          <span className="self-center text-center text-xs text-[#9dbcc0] sm:text-sm">{t.floors[windows[i].floor]}</span>
+          <span className="self-center text-center text-xs text-[#9dbcc0] sm:text-sm">
+            {t.floors[windows[i].floor]}<span className="mt-1.5 block text-[0.625rem] leading-tight text-balance text-[#86a9ae] sm:text-xs">{t.lifts[windows[i].floor]}</span>
+          </span>
           <Window person={windows[i + 1]} read={read} open={visit?.person === windows[i + 1]} onEnter={onEnter} t={t} />
         </Fragment>
       ))}
@@ -244,6 +248,7 @@ export function FortyYenAnswer({ locale, children }: { locale: string; children:
   const after = visit && nextPerson(visit.person);
   const next = after && !isDark(after, read) ? after : undefined;
   const over = allDark(read);
+  const view = visit && views[visit.person.id];
   const onward = () => {
     if (next) enter(next);
     else show("towers", undefined, over);
@@ -251,7 +256,7 @@ export function FortyYenAnswer({ locale, children }: { locale: string; children:
   const stop = "scroll-mt-16 outline-none";
   return (
     <InteractiveDemo>
-      <div ref={root} className="-m-5 bg-background">
+      <div ref={root} className={`-m-5 bg-background ${locale === "ja" ? mincho : ""}`}>
         <div data-place="towers" tabIndex={-1} className={stop}>
           <h2 className="bg-[#031a26] px-4 pt-4 text-center font-serif text-xl text-[#fbe7b0]">{coda ? t.night : t.choose}</h2>
           <noscript><p className="bg-[#031a26] p-4 text-center text-[#f3e6c4]">{t.noScript}</p></noscript>
@@ -260,18 +265,21 @@ export function FortyYenAnswer({ locale, children }: { locale: string; children:
 
         {visit && (
           <div key={visit.person.id} data-place="scene" tabIndex={-1} className={`${stop} space-y-6 px-4 pt-7 pb-8 sm:px-8`}>
-            <div className="flex items-end justify-between gap-4 border-b border-border pb-3">
-              <div>
-                <p className="text-xs text-muted-foreground sm:text-sm">{t[visit.person.side]}　{t.floors[visit.person.floor]}</p>
-                <h3 className="font-serif text-2xl">{t.people[visit.person.id].title}</h3>
+            <div className="flex flex-wrap items-center justify-center gap-x-8 gap-y-5 border-b border-border pb-6 sm:justify-between">
+              <div className="flex w-full items-center justify-between gap-4 sm:w-auto sm:flex-1">
+                <div>
+                  <p className="text-sm text-muted-foreground">{t[visit.person.side]}　{t.floors[visit.person.floor]}</p>
+                  <h3 className="font-serif text-3xl whitespace-nowrap">{t.people[visit.person.id].title}</h3>
+                  <p className="mt-1 font-mono text-sm">{t.people[visit.person.id].when}</p>
+                </div>
+                <Route person={visit.person} />
               </div>
-              <Route person={visit.person} />
+              <Badge person={visit.person} t={t} />
             </div>
-            {visit.person.id !== "director" && (
+            {view && (
               <Image
-                src={`${art}/${views[visit.person.id]}.webp`}
-                width={912} height={456} alt={t.views[visit.person.floor]}
-                className={`w-full border-x-8 border-y-4 border-[#04202e] ${mirrored.includes(visit.person.id) ? "-scale-x-100" : ""}`}
+                src={`${art}/${view[0]}.webp`} width={912} height={456} alt={t.views[view[1]]}
+                className={`w-full border-x-8 border-y-4 border-[#04202e] ${visit.person.id === "manager" ? "-scale-x-100" : ""}`}
               />
             )}
             {chapter(visit.person.id)}

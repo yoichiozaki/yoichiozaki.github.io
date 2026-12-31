@@ -68,7 +68,8 @@ function Output({ tool, c }: { tool: Tool; c: Script }) {
     <Row mark="└" className={`pl-[1.35em] ${dim}`}>
       <details>
         <summary className="cursor-pointer list-none hover:text-[#d6d8da] focus-visible:outline-1 focus-visible:outline-[#aeb5f7]">
-          {first} <span className="text-[#6f767e]">{c.expand}</span>
+          {first}{" "}
+          <span className="text-[#6f767e]"><span className="[@media(pointer:coarse)]:hidden">{c.expand}</span><span className="hidden [@media(pointer:coarse)]:inline">{c.tap}</span></span>
         </summary>
         <ul className="my-1 border-l border-[#4a4f55] pl-2.5">
           {tool.more.map((line) => <li key={line}>{line}</li>)}

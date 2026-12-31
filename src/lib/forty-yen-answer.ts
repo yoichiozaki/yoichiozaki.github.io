@@ -43,19 +43,36 @@ export const doubtsFor = (yen: number) => Math.floor(yen / (BUDGET_YEN / DOUBTS)
 /** Her place in a firm of 8,412, by what she has spent. Somebody's machine has been thinking for three years. */
 export const rankOf = (yen: number) => [8_412, 311, 26, 2][doubtsFor(yen)];
 
-/** The manager's courtesy knob: what the letter costs at each notch. The last one uses up the budget. */
-export const LETTER_YEN = [ANSWER_YEN, 100, 300, 48_000, 3_600_000, 72_000_000, BUDGET_YEN] as const;
+/** The manager's courtesy knob: what the report costs at each notch. The last one uses up the budget. */
+export const REPORT_YEN = [ANSWER_YEN, 90, 380, 48_000, 3_600_000, 72_000_000, BUDGET_YEN] as const;
+export const COURTESY_MAX = REPORT_YEN.length - 1;
 /** A page holds a thousand tokens, so the whole budget prints thirty thousand pages. */
 export const pagesFor = (yen: number) => Math.max(1, Math.ceil(yen / YEN_PER_TOKEN / 1_000));
-export const COURTESY_MAX = LETTER_YEN.length - 1;
-export function letterEnding(courtesy: number): EndingId {
+/** The answer settles in the middle of the report. The longest one is all preface, and never gets as far as the answer. */
+export const answerPage = (courtesy: number) =>
+  courtesy === COURTESY_MAX ? undefined : Math.ceil(pagesFor(REPORT_YEN[courtesy]) / 2);
+export function reportEnding(courtesy: number): EndingId {
   if (courtesy === COURTESY_MAX) return "preface";
-  return courtesy < 2 ? "short" : "buried";
+  return pagesFor(REPORT_YEN[courtesy]) === 1 ? "short" : "buried";
 }
 
 /** The section chief's seal: how far it bows, in degrees. */
 export const BOW_MAX = 90;
-export function sealEnding(bow: number): EndingId {
+/** What is customary, from the section chief up to the president, who bows to nobody. */
+export const CUSTOMARY_BOW = [12, 8, 5, 3, 1, 0] as const;
+export type SealEnding = "upright" | "tilted" | "deep";
+export function sealEnding(bow: number): SealEnding {
   if (bow < 8) return "upright";
   return bow <= 45 ? "tilted" : "deep";
 }
+/** Everybody bows as is customary, until somebody starts too low: then each bows lower still, and the last seal stands on its head. */
+export function bowAt(step: number, bow: number) {
+  if (step === 0) return bow;
+  const top = CUSTOMARY_BOW.length - 1;
+  return sealEnding(bow) === "deep" ? Math.round(bow + ((180 - bow) * step) / top) : CUSTOMARY_BOW[step];
+}
+/** Minutes past nine at which each seal goes on. The fiscal year ends at midnight. */
+export const SEAL_MINUTES: Record<SealEnding, readonly number[]> = {
+  upright: [0, 1, 3, 4, 6, 7], tilted: [0, 14, 27, 39, 50, 60], deep: [0, 6, 11, 17, 22, 31],
+};
+export const MINUTES_LEFT = 180;
